@@ -32,7 +32,7 @@ jobs:
       - name: Python
         run: pip install pytest && python -m pytest -q bindings/python/tests
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: |
             8.0.x
