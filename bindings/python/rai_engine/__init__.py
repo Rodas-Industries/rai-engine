@@ -11,7 +11,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional, Sequence
 
-__all__ = ["Engine", "Tokenizer", "ChunkWriter", "RaiError", "read_chunk", "convert", "init_model",
+__all__ = ["Engine", "PipelineContext", "Tokenizer", "ChunkWriter", "RaiError", "read_chunk", "convert", "init_model",
            "inspect", "preset", "preprocess", "task_specs", "devices", "version", "MAX_TOKENS_PER_CHUNK"]
 
 MAX_TOKENS_PER_CHUNK = 5_410_000
@@ -51,6 +51,7 @@ _c = ctypes.c_char_p
 _vp = ctypes.c_void_p
 _err = ctypes.POINTER(ctypes.c_void_p)
 _EventCb = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_char_p)
+_PipelineCb = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p)
 
 
 def _sig(name: str, res, *args):
@@ -70,6 +71,12 @@ _sig("rai_engine_unload_model", ctypes.c_int, _vp, _c, _err)
 _sig("rai_engine_rename_model", ctypes.c_int, _vp, _c, _c, _err)
 _sig("rai_engine_info", _vp, _vp, _err)
 _sig("rai_engine_run", _vp, _vp, _c, _c, _EventCb, _vp, _err)
+_sig("rai_engine_register_pipeline", ctypes.c_int, _vp, _c, _PipelineCb, _vp, _err)
+_sig("rai_engine_unregister_pipeline", ctypes.c_int, _vp, _c, _err)
+_sig("rai_pipeline_call", _vp, _vp, _c, _c, _err)
+_sig("rai_pipeline_set_result", ctypes.c_int, _vp, _c, _err)
+_sig("rai_pipeline_set_error", ctypes.c_int, _vp, _c)
+_sig("rai_pipeline_emit", ctypes.c_int, _vp, _c)
 _sig("rai_model_convert", _vp, _c, _c, _c, _err)
 _sig("rai_model_inspect", _vp, _c, _err)
 _sig("rai_model_init", _vp, _c, _c, _err)
@@ -182,6 +189,30 @@ class Engine:
             cb = _EventCb(_cb)
         return _json_call(_lib.rai_engine_run, self._h, _b(task), _b(_dumps(request or {})), cb, None)
 
+    def register_pipeline(self, name: str, fn: Callable[[PipelineContext, dict], dict]) -> None:
+        """Run `fn(ctx, request) -> dict` for `kind = "plugin"` tasks (or a task named `name`).
+        It may be called from an engine worker thread."""
+
+        def _cb(_user, ctx, req):
+            pc = PipelineContext(ctx)
+            try:
+                result = fn(pc, json.loads(req.decode("utf-8")))
+                _call(_lib.rai_pipeline_set_result, ctx, _b(json.dumps(result)))
+                return 0
+            except Exception as e:  # noqa: BLE001 - reported to the engine caller
+                _lib.rai_pipeline_set_error(ctx, _b(f"{type(e).__name__}: {e}"))
+                return 1
+
+        cb = _PipelineCb(_cb)
+        _call(_lib.rai_engine_register_pipeline, self._h, _b(name), cb, None)
+        if not hasattr(self, "_pipelines"):
+            self._pipelines = {}
+        self._pipelines[name] = cb  # keep the C callback alive
+
+    def unregister_pipeline(self, name: str) -> None:
+        _call(_lib.rai_engine_unregister_pipeline, self._h, _b(name))
+        getattr(self, "_pipelines", {}).pop(name, None)
+
     def stream(self, task: str, request: Optional[dict] = None) -> Iterator[dict]:
         """Yield events, then `{"type": "result", "result": ...}`."""
         q: "queue.Queue[tuple[str, Any]]" = queue.Queue()
@@ -209,6 +240,51 @@ class Engine:
         finally:
             stop.set()
             t.join()
+
+
+class PipelineContext:
+    """Engine access for a pipeline function (valid only while it runs)."""
+
+    def __init__(self, handle: int):
+        self._h = handle
+
+    def call(self, op: str, **args: Any) -> Any:
+        return _json_call(_lib.rai_pipeline_call, self._h, _b(op), _b(json.dumps(args)))
+
+    def task(self, task: str, request: Optional[dict] = None) -> dict:
+        """Run another task on the same model."""
+        return self.call("task", task=task, request=request or {})
+
+    def hidden(self, template: Optional[str] = None, request: Optional[dict] = None, pooling: str = "last") -> list[float]:
+        return self.call("hidden", template=template, request=request or {}, pooling=pooling)["vector"]
+
+    def head(self, head: str, input: Sequence[float]) -> list[float]:  # noqa: A002
+        return self.call("head", head=head, input=list(input))["output"]
+
+    def generate(self, template: Optional[str] = None, request: Optional[dict] = None) -> dict:
+        return self.call("generate", template=template, request=request or {})
+
+    def logprob(self, target: str, template: Optional[str] = None, request: Optional[dict] = None) -> tuple[float, int]:
+        r = self.call("logprob", template=template, request=request or {}, target=target)
+        return r["logprob"], r["tokens"]
+
+    def tensor(self, component: str, name: str) -> tuple[list[int], list[float]]:
+        import base64
+        import struct
+
+        r = self.call("tensor", component=component, name=name)
+        raw = base64.b64decode(r["f32_b64"])
+        return r["shape"], list(struct.unpack(f"<{len(raw) // 4}f", raw))
+
+    def config(self) -> Any:
+        return self.call("config")
+
+    def params(self) -> dict:
+        return self.call("params")
+
+    def emit(self, event: dict) -> bool:
+        """Stream an event; False when the caller cancelled."""
+        return _lib.rai_pipeline_emit(self._h, _b(json.dumps(event))) == 0
 
 
 class Tokenizer:

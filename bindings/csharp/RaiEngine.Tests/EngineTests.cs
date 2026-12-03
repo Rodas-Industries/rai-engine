@@ -39,3 +39,31 @@ public class EngineTests
         Assert.Equal("result", (string?)last!["type"]);
     }
 }
+
+public class PipelineTests
+{
+    [Fact]
+    public void ManagedPipelineRunsAsTask()
+    {
+        var model = Path.Combine(Path.GetTempPath(), $"rai-cs-pipe-{Environment.ProcessId}.rai");
+        RaiModels.Init(model, "tiny-omni", 2);
+        using var e = new RaiEngine("""{"device": {"mode": "cpu"}, "tasks": {"cs_bot": {"kind": "plugin", "plugin": "cs", "config": {"k": 3}}}}""");
+        e.LoadModel("main", model);
+        e.RegisterPipeline("cs", (ctx, req) =>
+        {
+            var h = ctx.Hidden("Goal: {goal}", req);
+            var score = ctx.Head("rerank_head", h)[0];
+            var (lp, n) = ctx.LogProb(" jump", "Goal: {goal}", req);
+            var step = ctx.Task("completion", new JsonObject { ["prompt"] = "go", ["max_tokens"] = 2, ["seed"] = 1 });
+            return new JsonObject { ["k"] = ctx.Config()["k"]!.DeepClone(), ["score"] = score, ["lp"] = lp, ["n"] = n, ["step"] = step["text"]!.DeepClone() };
+        });
+        var out1 = e.Run("cs_bot", new JsonObject { ["goal"] = "maison" });
+        Assert.Equal(3, (int)out1["k"]!);
+        Assert.True((float)out1["lp"]! < 0);
+        e.RegisterPipeline("boom", (_, _) => throw new InvalidOperationException("kaput"));
+        var ex = Assert.Throws<RaiException>(() => e.Run("boom"));
+        Assert.Contains("kaput", ex.Message);
+        e.UnregisterPipeline("boom");
+        Assert.Equal("not_found", Assert.Throws<RaiException>(() => e.Run("boom")).Code);
+    }
+}

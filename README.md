@@ -8,7 +8,7 @@ It powers [rodasai](https://github.com/Rodas-Industries/rodasai).
 - **Real transformers**: decoder-only LMs (RoPE, GQA, SwiGLU/GeGLU, RMSNorm/LayerNorm, KV cache) and bidirectional encoders.
 - **CPU, GPU or both**: vectorized multi-threaded CPU kernels, CUDA + cuBLAS (f16 tensor cores), and a *hybrid* mode that splits layers between GPU and CPU.
 - **Multimodal, configurable**: one any-to-any backbone *or* one model per task, chosen by the model manifest. Image, video, audio and 3D go in through encoders and come out through VQ codecs.
-- **Tasks are data**: 20+ built-in tasks are declarative specs; override any field or add new tasks from a model manifest or the engine config, without code.
+- **Tasks are data**: 50+ built-in tasks are declarative specs; override any field or add new tasks from a model manifest or the engine config, without code.
 - **Formats**: `.rai` model container (mmap, zero copy, f32/f16/bf16/q8_0) and `.raic` Zstd token chunks (≤ 5,410,000 tokens each).
 - **Bindings**: Rust, C/C++, Python, C#/.NET, Go, Node.js, Ruby.
 
@@ -20,6 +20,10 @@ It powers [rodasai](https://github.com/Rodas-Industries/rodasai).
 | Vision | `image_vision`, `video_vision`, `mesh_vision` (3D vision), `audio_understanding` |
 | Speech & audio | `transcription` (STT with segment/word timestamps), `tts`, `music_generation`, `audio_edit` |
 | Generation & editing | `image_generation`, `image_edit`, `video_generation`, `video_edit`, `mesh_generation` (3D), `mesh_edit`, `image_to_mesh` (image → 3D) |
+| Language | `translation`, `summarization`, `question_answering`, `code_generation`, `extraction` (JSON), `forecasting`, tools / function calling and JSON mode on every chat |
+| Classification & scoring | `classification`, `sentiment`, `ner`, `perplexity`, `similarity`, `image_classification`, `video_classification`, `audio_classification`, `mesh_classification` |
+| More media | `image_captioning`, `ocr`, `object_detection`, `video_captioning`, `audio_captioning`, `speech_translation`, `speech_to_speech`, `voice_conversion`, `image_inpainting`, `style_transfer`, `image_variation` |
+| **Custom** | `kind: "custom"` tasks with typed inputs (text, JSON, media, vectors, tokens) and many outputs (choices, vectors, scores, embeddings, text, media) — e.g. an agent that plays Minecraft — and **plugins**: your own code (Rust, Python, C#, Go, Node.js, Ruby, C) registered as a task |
 | Utilities | `tokenize`, `detokenize`, `logits`, `preprocess` |
 
 Aliases such as `stt`, `speech`, `3d_generation` or `image_to_3d` are accepted.

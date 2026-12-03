@@ -13,17 +13,32 @@ use crate::{Error, Result};
 use serde_json::{Value, json};
 
 pub fn run(ctx: &RunCtx, spec: &TaskSpec, req: &Value) -> Result<Value> {
-    let model = ctx.model;
     let output = spec.output.as_deref().ok_or_else(|| Error::model("media task without 'output'"))?;
     let codec_name = spec.codecs.get(output).ok_or_else(|| Error::model(format!("no codec for {output}")))?;
+    let mut p = Prompt::default();
+    prompt::render(ctx, spec, &spec.template, req, &mut p)?;
+    generate_media(ctx, &spec.lm, &p, output, codec_name, spec.length, spec.end_token.as_deref())
+}
+
+/// Sample codec tokens after `p` and decode them into `output` media.
+pub fn generate_media(
+    ctx: &RunCtx,
+    lm_name: &str,
+    p: &Prompt,
+    output: &str,
+    codec_name: &str,
+    length: MediaLength,
+    end_token: Option<&str>,
+) -> Result<Value> {
+    let model = ctx.model;
     let codec = model.codec(codec_name)?;
-    let lm = model.transformer(&spec.lm)?;
+    let lm = model.transformer(lm_name)?;
     let range = model.tokenizer.range(&codec.range_name()).ok_or_else(|| Error::model("codec range missing"))?.clone();
     let geom = codec.geometry().clone();
     let per_item = geom.tokens_per_item();
 
     let frames = ctx.param_usize("frames").unwrap_or(8).clamp(1, 256);
-    let (n_tokens, min_tokens) = match (output, spec.length) {
+    let (n_tokens, min_tokens) = match (output, length) {
         ("video", _) => (per_item * frames, per_item * frames),
         ("audio", MediaLength::Duration) => {
             let d = ctx.param_f32("duration").unwrap_or(10.0).clamp(0.1, 600.0);
@@ -39,20 +54,18 @@ pub fn run(ctx: &RunCtx, spec: &TaskSpec, req: &Value) -> Result<Value> {
     if n_tokens > ctx.limits.max_new_tokens.max(per_item * frames) {
         return Err(Error::request(format!("request needs {n_tokens} tokens, over the engine limit")));
     }
-    let end_id = spec.end_token.as_deref().and_then(|t| model.tokenizer.special(t));
+    let end_id = end_token.and_then(|t| model.tokenizer.special(t));
     let mut sampling = ctx.sampling()?;
     sampling.max_tokens = n_tokens;
     let mut allow = vec![(range.start, range.end())];
     let mut stop_ids = Vec::new();
-    if spec.length == MediaLength::Variable {
+    if length == MediaLength::Variable {
         if let Some(e) = end_id {
             allow.push((e, e + 1));
             stop_ids.push(e);
         }
     }
     let n = ctx.param_usize("n").unwrap_or(1).clamp(1, ctx.limits.max_media_items);
-    let mut p = Prompt::default();
-    prompt::render(ctx, spec, &spec.template, req, &mut p)?;
     let started = std::time::Instant::now();
     let mut items = Vec::with_capacity(n);
     let mut usage = 0;
@@ -63,7 +76,7 @@ pub fn run(ctx: &RunCtx, spec: &TaskSpec, req: &Value) -> Result<Value> {
         let g = generate(
             ctx,
             lm,
-            &p,
+            p,
             &mut sampler,
             GenOptions {
                 max_new: n_tokens,
@@ -73,6 +86,8 @@ pub fn run(ctx: &RunCtx, spec: &TaskSpec, req: &Value) -> Result<Value> {
                 stop_strings: &[],
                 stream_text: false,
                 progress_every: 32,
+                hold_after: None,
+                tag: None,
             },
         )?;
         if g.finish_reason == "cancelled" {

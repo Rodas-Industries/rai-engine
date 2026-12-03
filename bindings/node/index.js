@@ -23,6 +23,7 @@ function findLibrary() {
 const lib = koffi.load(findLibrary());
 const HeapStr = koffi.disposable('rai_str', 'char *', lib.func('void rai_string_free(void *s)'));
 const EventCb = koffi.proto('int rai_event_cb(void *user, const char *event_json)');
+const PipelineCb = koffi.proto('int rai_pipeline_cb(void *user, void *ctx, const char *request_json)');
 
 const f = {
   version: lib.func('const char *rai_version(void)'),
@@ -34,6 +35,12 @@ const f = {
   rename: lib.func('int rai_engine_rename_model(void *e, const char *from, const char *to, _Out_ rai_str *err)'),
   info: lib.func('rai_str rai_engine_info(void *e, _Out_ rai_str *err)'),
   run: lib.func('rai_str rai_engine_run(void *e, const char *task, const char *req, rai_event_cb *cb, void *user, _Out_ rai_str *err)'),
+  registerPipeline: lib.func('int rai_engine_register_pipeline(void *e, const char *name, rai_pipeline_cb *cb, void *user, _Out_ rai_str *err)'),
+  unregisterPipeline: lib.func('int rai_engine_unregister_pipeline(void *e, const char *name, _Out_ rai_str *err)'),
+  pipelineCall: lib.func('rai_str rai_pipeline_call(void *ctx, const char *op, const char *args, _Out_ rai_str *err)'),
+  pipelineSetResult: lib.func('int rai_pipeline_set_result(void *ctx, const char *result, _Out_ rai_str *err)'),
+  pipelineSetError: lib.func('int rai_pipeline_set_error(void *ctx, const char *message)'),
+  pipelineEmit: lib.func('int rai_pipeline_emit(void *ctx, const char *event)'),
   init: lib.func('rai_str rai_model_init(const char *path, const char *opts, _Out_ rai_str *err)'),
   convert: lib.func('rai_str rai_model_convert(const char *src, const char *dst, const char *opts, _Out_ rai_str *err)'),
   inspect: lib.func('rai_str rai_model_inspect(const char *path, _Out_ rai_str *err)'),
@@ -68,8 +75,24 @@ const parse = (s) => JSON.parse(s);
 export const version = () => f.version();
 export const devices = () => parse(f.devices());
 
+/** Engine access for a pipeline function; valid only while it runs. */
+export class PipelineContext {
+  #c;
+  constructor(c) { this.#c = c; }
+  /** Ops: task, hidden, head, generate, logprob, tensor, config, params, model. */
+  call(op, args = {}) { return parse(call(f.pipelineCall, this.#c, op, JSON.stringify(args))); }
+  task(task, request = {}) { return this.call('task', { task, request }); }
+  hidden(template = null, request = {}, pooling = 'last') { return this.call('hidden', { template, request, pooling }).vector; }
+  head(head, input) { return this.call('head', { head, input }).output; }
+  generate(template = null, request = {}) { return this.call('generate', { template, request }); }
+  logprob(target, template = null, request = {}) { return this.call('logprob', { target, template, request }); }
+  config() { return this.call('config'); }
+  emit(event) { return f.pipelineEmit(this.#c, JSON.stringify(event)) === 0; }
+}
+
 export class Engine {
   #h;
+  #pipelines = new Map();
   constructor(config = {}) {
     const err = [null];
     this.#h = f.engineNew(JSON.stringify(config), err);
@@ -78,6 +101,8 @@ export class Engine {
 
   close() {
     if (this.#h) { f.engineFree(this.#h); this.#h = null; }
+    for (const cb of this.#pipelines.values()) koffi.unregister(cb);
+    this.#pipelines.clear();
   }
 
   loadModel(name, path, options = null) {
@@ -95,6 +120,38 @@ export class Engine {
   }
 
   info() { return parse(call(f.info, this.#h)); }
+
+  /**
+   * Run `fn(ctx, request) => result` (synchronous) for `kind = "plugin"` tasks
+   * or a task named `name`. Tasks using it must be run with `run()` (async).
+   */
+  registerPipeline(name, fn) {
+    const cb = koffi.register((_user, ctx, req) => {
+      try {
+        const result = fn(new PipelineContext(ctx), JSON.parse(req));
+        const err = [null];
+        return f.pipelineSetResult(ctx, JSON.stringify(result ?? {}), err) === 0 ? 0 : 1;
+      } catch (e) {
+        f.pipelineSetError(ctx, `${e?.name ?? 'Error'}: ${e?.message ?? e}`);
+        return 1;
+      }
+    }, koffi.pointer(PipelineCb));
+    const err = [null];
+    if (f.registerPipeline(this.#h, name, cb, null, err) !== 0) {
+      koffi.unregister(cb);
+      throw fail(err);
+    }
+    const old = this.#pipelines.get(name);
+    if (old) koffi.unregister(old);
+    this.#pipelines.set(name, cb);
+  }
+
+  unregisterPipeline(name) {
+    const err = [null];
+    if (f.unregisterPipeline(this.#h, name, err) !== 0) throw fail(err);
+    const cb = this.#pipelines.get(name);
+    if (cb) { koffi.unregister(cb); this.#pipelines.delete(name); }
+  }
 
   /**
    * Run a task without blocking the event loop. `onEvent(ev)` receives

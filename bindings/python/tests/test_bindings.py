@@ -55,3 +55,31 @@ def test_tokenizer_and_chunks(tmp_path):
     assert all(c["n_tokens"] <= 10 for c in manifest["chunks"])
     toks, offs = rai.read_chunk(tmp_path / "ds" / manifest["chunks"][0]["file"])
     assert len(toks) == manifest["chunks"][0]["n_tokens"]
+
+
+def test_pipeline(model):
+    with rai.Engine({"device": {"mode": "cpu"},
+                     "tasks": {"py_bot": {"kind": "plugin", "plugin": "py", "config": {"k": 7}}}}) as e:
+        e.load_model("main", model)
+
+        def bot(ctx, req):
+            h = ctx.hidden("Goal: {goal}", req)
+            score = ctx.head("rerank_head", h)[0]
+            step = ctx.task("completion", {"prompt": "go", "max_tokens": 2, "seed": 1})
+            lp, n = ctx.logprob(" jump", "Goal: {goal}", req)
+            ctx.emit({"type": "progress"})
+            return {"k": ctx.config()["k"], "score": score, "step": step["text"], "lp": lp, "n": n}
+
+        e.register_pipeline("py", bot)
+        events = []
+        out = e.run("py_bot", {"goal": "maison"}, events.append)
+        assert out["k"] == 7 and out["lp"] < 0 and isinstance(out["score"], float)
+        assert {"type": "progress"} in events
+
+        def broken(ctx, req):
+            raise ValueError("boom")
+
+        e.register_pipeline("broken", broken)
+        with pytest.raises(rai.RaiError) as ei:
+            e.run("broken", {})
+        assert "boom" in ei.value.message

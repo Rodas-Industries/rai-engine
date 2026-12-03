@@ -30,7 +30,8 @@ A `.rai` file holds a **manifest** with named **components**:
 | `transformer` with `vocab_size` | causal language model | `lm` |
 | `transformer` with `input` | bidirectional encoder projecting media into the LM width | `vision`, `audio_encoder`, `mesh_encoder` |
 | `vq_codec` | patches ⇄ discrete tokens (an id range in the tokenizer) | `image_codec`, `audio_codec`, `mesh_codec` |
-| `head` | linear head on hidden states | `embed_head`, `rerank_head` |
+| `head` | linear or MLP head on hidden states (or a projector for vector inputs), optional `labels` | `embed_head`, `rerank_head`, `ner_head`, `action_head` |
+| `custom` | free tensors + config for application code (plugins) | `world_model`, `policy_table` |
 
 Tasks reference components by name, so the same engine runs:
 
@@ -41,7 +42,14 @@ Tasks reference components by name, so the same engine runs:
 
 A task whose components are missing is reported as unsupported for that model
 (`Model::supported_tasks`), never silently degraded, except where a documented
-fallback exists (rerank without a head uses query likelihood).
+fallback exists (rerank without a head uses query likelihood, classification
+without a head is zero-shot over the given labels).
+
+Beyond built-in tasks, two extension points cover "anything else" (game agents,
+robots, recommenders…): declarative **`custom`** tasks (typed inputs, multiple
+heads/generated outputs from one forward pass) and **plugins** (application
+code registered on the engine, in any binding language, calling back into the
+model). See [`TASKS.md`](TASKS.md#custom-tasks).
 
 ## Understanding vs generating media
 

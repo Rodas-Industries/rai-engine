@@ -4,9 +4,10 @@
 use crate::device::{DeviceConfig, DeviceMode};
 use crate::format::model_file::ModelFile;
 use crate::modality::codec::VqCodec;
-use crate::nn::transformer::Linear;
+use crate::nn::Head;
 use crate::nn::{ComponentConfig, Transformer};
 use crate::tasks::spec::{TaskSpec, resolve_specs};
+use crate::tensor::Tensor;
 use crate::tokenizer::Tokenizer;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,11 @@ pub struct ChatTemplate {
     /// Roles accepted in `messages`.
     pub roles: Vec<String>,
     pub stop: Vec<String>,
+    /// Appended to the system message when a request has `tools`; `{tools}`
+    /// becomes the JSON list of tools. Tool calls are `<|tool_call|>{json}`.
+    pub tools_prompt: String,
+    /// Appended to the system message in JSON mode (`response_format`); `{schema}` is optional.
+    pub json_prompt: String,
 }
 
 impl Default for ChatTemplate {
@@ -40,6 +46,11 @@ impl Default for ChatTemplate {
             default_system: String::new(),
             roles: vec!["system".into(), "user".into(), "assistant".into(), "tool".into()],
             stop: vec!["<|im_end|>".into(), "<|endoftext|>".into()],
+            tools_prompt: "You can call tools. To call one, answer with <|tool_call|> followed by a JSON object \
+                           {\"name\": \"...\", \"arguments\": {...}}; you may call several in a row. \
+                           Available tools:\n{tools}"
+                .into(),
+            json_prompt: "Answer with a single valid JSON value and nothing else.{schema}".into(),
         }
     }
 }
@@ -90,6 +101,11 @@ impl Default for LoadOptions {
     }
 }
 
+pub struct CustomComponent {
+    pub config: Value,
+    pub tensors: BTreeMap<String, Tensor>,
+}
+
 pub struct Model {
     pub name: String,
     pub path: PathBuf,
@@ -97,7 +113,9 @@ pub struct Model {
     pub tokenizer: Tokenizer,
     pub transformers: BTreeMap<String, Transformer>,
     pub codecs: BTreeMap<String, VqCodec>,
-    pub heads: BTreeMap<String, Linear>,
+    pub heads: BTreeMap<String, Head>,
+    /// `kind = "custom"` components: their config and tensors (for plugins).
+    pub customs: BTreeMap<String, CustomComponent>,
     pub tasks: BTreeMap<String, TaskSpec>,
     pub placement: Value,
 }
@@ -117,6 +135,7 @@ impl Model {
         let mut transformers = BTreeMap::new();
         let mut codecs = BTreeMap::new();
         let mut heads = BTreeMap::new();
+        let mut customs = BTreeMap::new();
         for (cname, c) in &manifest.components {
             match c {
                 ComponentConfig::Transformer(cfg) => {
@@ -143,11 +162,26 @@ impl Model {
                     codecs.insert(cname.clone(), codec);
                 }
                 ComponentConfig::Head(cfg) => {
-                    let h = Linear::load(&mf.tensors, cname)?;
-                    if h.in_dim() != cfg.in_dim || h.out_dim() != cfg.out_dim {
-                        return Err(Error::model(format!("head '{cname}' shape mismatch")));
+                    heads.insert(cname.clone(), Head::load(cname, cfg.clone(), &mf.tensors)?);
+                }
+                ComponentConfig::Custom(cfg) => {
+                    let mut tensors = BTreeMap::new();
+                    for (t, shape) in &cfg.tensors {
+                        let full = format!("{cname}.{t}");
+                        let tensor = mf
+                            .tensors
+                            .get(&full)
+                            .cloned()
+                            .ok_or_else(|| Error::model(format!("missing tensor '{full}'")))?;
+                        if &tensor.shape != shape {
+                            return Err(Error::model(format!(
+                                "tensor '{full}' has shape {:?}, config says {shape:?}",
+                                tensor.shape
+                            )));
+                        }
+                        tensors.insert(t.clone(), tensor);
                     }
-                    heads.insert(cname.clone(), h);
+                    customs.insert(cname.clone(), CustomComponent { config: cfg.config.clone(), tensors });
                 }
             }
         }
@@ -167,6 +201,7 @@ impl Model {
             transformers,
             codecs,
             heads,
+            customs,
             tasks,
             placement,
         })
@@ -176,6 +211,12 @@ impl Model {
         self.transformers
             .get(name)
             .ok_or_else(|| Error::model(format!("model '{}' has no transformer component '{name}'", self.name)))
+    }
+
+    pub fn head(&self, name: &str) -> Result<&Head> {
+        self.heads
+            .get(name)
+            .ok_or_else(|| Error::model(format!("model '{}' has no head component '{name}'", self.name)))
     }
 
     pub fn codec(&self, name: &str) -> Result<&VqCodec> {

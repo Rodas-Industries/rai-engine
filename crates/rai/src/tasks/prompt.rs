@@ -1,7 +1,10 @@
 //! Template rendering: turns a task template + request into a sequence of
 //! token ids and media embeddings.
 
-use super::{RunCtx, spec::TaskSpec};
+use super::{
+    RunCtx,
+    spec::{InputSpec, InputType, TaskSpec},
+};
 use crate::modality;
 use crate::model::Model;
 use crate::tensor::Mat;
@@ -157,9 +160,20 @@ pub fn push_media_embeds(
     modality: &str,
     value: &Value,
 ) -> Result<()> {
-    let model = ctx.model;
     let enc_name =
         spec.encoders.get(modality).ok_or_else(|| Error::model(format!("task has no encoder for {modality}")))?;
+    push_media_embeds_with(ctx, prompt, modality, enc_name, value)
+}
+
+/// Encoder embeddings through a specific encoder component.
+pub fn push_media_embeds_with(
+    ctx: &RunCtx,
+    prompt: &mut Prompt,
+    modality: &str,
+    enc_name: &str,
+    value: &Value,
+) -> Result<()> {
+    let model = ctx.model;
     let enc = model.transformer(enc_name)?;
     let input =
         enc.cfg.input.as_ref().ok_or_else(|| Error::model(format!("component '{enc_name}' is not an encoder")))?;
@@ -189,9 +203,14 @@ pub fn push_media_embeds(
 
 /// Codec tokens of one media value (as LM ids), wrapped in start/end tokens.
 pub fn media_token_ids(ctx: &RunCtx, spec: &TaskSpec, modality: &str, value: &Value) -> Result<Vec<u32>> {
-    let model = ctx.model;
     let codec_name =
         spec.codecs.get(modality).ok_or_else(|| Error::model(format!("task has no codec for {modality}")))?;
+    media_token_ids_with(ctx, modality, codec_name, value)
+}
+
+/// Codec tokens through a specific codec component.
+pub fn media_token_ids_with(ctx: &RunCtx, modality: &str, codec_name: &str, value: &Value) -> Result<Vec<u32>> {
+    let model = ctx.model;
     let codec = model.codec(codec_name)?;
     let range =
         model.tokenizer.range(&codec.range_name()).ok_or_else(|| Error::model("codec token range missing"))?.clone();
@@ -216,6 +235,10 @@ pub fn render(ctx: &RunCtx, spec: &TaskSpec, template: &str, req: &Value, prompt
             Seg::Field { name, optional } => {
                 if name == "messages" {
                     super::generate::render_chat(ctx, spec, req, prompt)?;
+                    continue;
+                }
+                if let Some(input) = spec.inputs.get(&name) {
+                    render_input(ctx, spec, &name, input, optional, req, prompt)?;
                     continue;
                 }
                 let (modality, tokens) = match name.strip_suffix("_tokens") {
@@ -243,6 +266,89 @@ pub fn render(ctx: &RunCtx, spec: &TaskSpec, template: &str, req: &Value, prompt
                     None => return Err(Error::request(format!("missing field '{name}'"))),
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+/// A typed input of a custom task (see [`InputSpec`]).
+fn render_input(
+    ctx: &RunCtx,
+    spec: &TaskSpec,
+    name: &str,
+    input: &InputSpec,
+    optional: bool,
+    req: &Value,
+    prompt: &mut Prompt,
+) -> Result<()> {
+    let model = ctx.model;
+    let value = req
+        .get(name)
+        .filter(|v| !v.is_null())
+        .or_else(|| ctx.params.get(name).filter(|v| !v.is_null()))
+        .or(input.default.as_ref());
+    let Some(value) = value else {
+        if optional || input.optional {
+            return Ok(());
+        }
+        return Err(Error::request(format!("missing input '{name}'")));
+    };
+    match input.kind {
+        InputType::Text | InputType::Number | InputType::Json => {
+            let text = match value {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            prompt.push_text(model, &text, false);
+        }
+        InputType::Image | InputType::Video | InputType::Audio | InputType::Mesh => {
+            let modality = match input.kind {
+                InputType::Image => "image",
+                InputType::Video => "video",
+                InputType::Audio => "audio",
+                _ => "mesh",
+            };
+            if input.as_tokens {
+                let codec = input
+                    .codec
+                    .as_ref()
+                    .or_else(|| spec.codecs.get(modality))
+                    .ok_or_else(|| Error::model(format!("input '{name}': no codec for {modality}")))?;
+                let ids = media_token_ids_with(ctx, modality, codec, value)?;
+                prompt.push_ids(&ids);
+            } else {
+                let enc = input
+                    .encoder
+                    .as_ref()
+                    .or_else(|| spec.encoders.get(modality))
+                    .ok_or_else(|| Error::model(format!("input '{name}': no encoder for {modality}")))?;
+                push_media_embeds_with(ctx, prompt, modality, enc, value)?;
+            }
+        }
+        InputType::Vector => {
+            let proj_name =
+                input.projector.as_ref().ok_or_else(|| Error::model(format!("input '{name}' needs a projector")))?;
+            let head = model.head(proj_name)?;
+            let v: Vec<f32> = serde_json::from_value(value.clone())
+                .map_err(|_| Error::request(format!("input '{name}' must be an array of numbers")))?;
+            let out = head.apply(&v)?;
+            let dim = model.transformer(&spec.lm)?.cfg.dim;
+            if out.len() % dim != 0 {
+                return Err(Error::model(format!(
+                    "projector '{proj_name}' outputs {} values, not a multiple of the LM width {dim}",
+                    out.len()
+                )));
+            }
+            prompt.push_embeds(Mat::from_vec(out.len() / dim, dim, out));
+        }
+        InputType::Tokens => {
+            let ids: Vec<u32> = serde_json::from_value(value.clone())
+                .map_err(|_| Error::request(format!("input '{name}' must be an array of token ids")))?;
+            let vocab = model.tokenizer.vocab_size() as u32;
+            if let Some(bad) = ids.iter().find(|&&i| i >= vocab) {
+                return Err(Error::request(format!("input '{name}': token id {bad} out of vocabulary")));
+            }
+            prompt.push_ids(&ids);
         }
     }
     Ok(())

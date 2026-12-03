@@ -31,6 +31,13 @@ module RaiEngine
     ffi_lib library_path
 
     callback :event_cb, %i[pointer string], :int
+    callback :pipeline_cb, %i[pointer pointer string], :int
+    attach_function :rai_engine_register_pipeline, %i[pointer string pipeline_cb pointer pointer], :int
+    attach_function :rai_engine_unregister_pipeline, %i[pointer string pointer], :int
+    attach_function :rai_pipeline_call, %i[pointer string string pointer], :pointer, blocking: true
+    attach_function :rai_pipeline_set_result, %i[pointer string pointer], :int
+    attach_function :rai_pipeline_set_error, %i[pointer string], :int
+    attach_function :rai_pipeline_emit, %i[pointer string], :int
     attach_function :rai_version, [], :string
     attach_function :rai_string_free, [:pointer], :void
     attach_function :rai_engine_new, %i[string pointer], :pointer
@@ -87,6 +94,28 @@ module RaiEngine
     call_json { |err| Native.rai_model_inspect(path, err) }
   end
 
+  # Engine access for a pipeline block; valid only while the block runs.
+  class PipelineContext
+    def initialize(ptr)
+      @ptr = ptr
+    end
+
+    # Ops: task, hidden, head, generate, logprob, tensor, config, params, model.
+    def call(op, args = {})
+      RaiEngine.call_json { |err| Native.rai_pipeline_call(@ptr, op.to_s, JSON.generate(args), err) }
+    end
+
+    def task(task, request = {}) = call("task", task: task, request: request)
+    def hidden(template = nil, request = {}, pooling: "last") = call("hidden", template: template, request: request, pooling: pooling)["vector"]
+    def head(head, input) = call("head", head: head, input: input)["output"]
+    def generate(template = nil, request = {}) = call("generate", template: template, request: request)
+    def logprob(target, template = nil, request = {}) = call("logprob", target: target, template: template, request: request)
+    def config = call("config")
+
+    # Stream an event; false when the caller cancelled.
+    def emit(event) = Native.rai_pipeline_emit(@ptr, JSON.generate(event)).zero?
+  end
+
   # A rai-engine instance (thread-safe).
   class Engine
     def initialize(config = {})
@@ -113,6 +142,31 @@ module RaiEngine
 
     def info
       RaiEngine.call_json { |err| Native.rai_engine_info(@ptr, err) }
+    end
+
+    # Run the block `{ |ctx, request| ... }` for `kind = "plugin"` tasks (or a task named `name`).
+    def register_pipeline(name, &block)
+      cb = proc do |_user, ctx, req|
+        begin
+          result = block.call(PipelineContext.new(ctx), JSON.parse(req))
+          err = FFI::MemoryPointer.new(:pointer)
+          Native.rai_pipeline_set_result(ctx, JSON.generate(result), err).zero? ? 0 : 1
+        rescue StandardError => e
+          Native.rai_pipeline_set_error(ctx, "#{e.class}: #{e.message}")
+          1
+        end
+      end
+      err = FFI::MemoryPointer.new(:pointer)
+      raise RaiEngine.error_from(err.read_pointer) unless Native.rai_engine_register_pipeline(@ptr, name, cb, nil, err).zero?
+
+      (@pipelines ||= {})[name] = cb # keep the callback alive
+    end
+
+    def unregister_pipeline(name)
+      err = FFI::MemoryPointer.new(:pointer)
+      raise RaiEngine.error_from(err.read_pointer) unless Native.rai_engine_unregister_pipeline(@ptr, name, err).zero?
+
+      @pipelines&.delete(name)
     end
 
     # Run a task; the block (optional) receives streaming events and returns

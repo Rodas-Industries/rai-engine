@@ -83,8 +83,14 @@ p.output_proj.weight [output_dim, dim], .bias        encoders
 ```
 
 Codecs: `p.codebook [K, D]`, `p.enc.weight [D, P]`, `p.enc.bias [D]`,
-`p.dec.weight [P, D]`, `p.dec.bias [P]` (P = patch width). Heads:
-`p.weight [out, in]`, `p.bias [out]`.
+`p.dec.weight [P, D]`, `p.dec.bias [P]` (P = patch width). Heads without
+`hidden` (linear): `p.weight [out, in]`, `p.bias [out]`. Heads with
+`"hidden": [h1, …]` (MLP, `activation` gelu|relu|silu|tanh between layers):
+`p.layers.{i}.weight [d(i+1), d(i)]`, `p.layers.{i}.bias` (hidden layers always
+have a bias, the last one only when `bias`). A head may carry `labels`
+(classifiers). `custom` components declare their own tensors
+(`"tensors": {"transition": [4, 4]}` → `p.transition`) and a free `config`;
+the engine loads and shape-checks them and hands them to plugins.
 
 Numerics: pre-norm blocks; RoPE "rotate half" (pairs `(j, j + hd/2)`,
 `inv_freq = θ^(-2j/hd)`); GELU tanh approximation; attention scale `1/√hd`.

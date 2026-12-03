@@ -1,8 +1,11 @@
 //! Task execution. A request is `(task name, JSON)`; the task's [`TaskSpec`]
 //! decides which pipeline runs and with which components.
 
+pub mod classify;
+pub mod custom;
 pub mod generate;
 pub mod media;
+pub mod plugin;
 pub mod prompt;
 pub mod score;
 pub mod spec;
@@ -120,13 +123,37 @@ impl<'a> RunCtx<'a> {
 }
 
 pub fn run(model: &Model, limits: &Limits, task: &str, req: &Value, stream: Option<StreamFn<'_>>) -> Result<Value> {
+    run_with(model, limits, &plugin::Plugins::new(), task, req, stream, 0)
+}
+
+/// Run a task with registered plugins available. A task name that matches no
+/// spec but a registered pipeline runs that pipeline with a default spec.
+pub fn run_with(
+    model: &Model,
+    limits: &Limits,
+    plugins: &plugin::Plugins,
+    task: &str,
+    req: &Value,
+    stream: Option<StreamFn<'_>>,
+    depth: usize,
+) -> Result<Value> {
     let name = spec::canonical(task);
-    let spec = model.tasks.get(name).ok_or_else(|| {
-        Error::not_found(format!(
-            "unknown task '{task}' (known: {})",
-            model.tasks.keys().cloned().collect::<Vec<_>>().join(", ")
-        ))
-    })?;
+    let implicit;
+    let spec = match model.tasks.get(name) {
+        Some(s) => s,
+        None if plugins.contains_key(name) => {
+            implicit = spec::resolve_specs(&[(name.to_string(), json!({ "kind": "plugin" }))].into_iter().collect())?
+                .remove(name)
+                .expect("just inserted");
+            &implicit
+        }
+        None => {
+            return Err(Error::not_found(format!(
+                "unknown task '{task}' (known: {})",
+                model.tasks.keys().cloned().collect::<Vec<_>>().join(", ")
+            )));
+        }
+    };
     if !req.is_object() {
         return Err(Error::request("request must be a JSON object"));
     }
@@ -150,6 +177,12 @@ pub fn run(model: &Model, limits: &Limits, task: &str, req: &Value, stream: Opti
         TaskKind::Detokenize => util::detokenize(&ctx, req),
         TaskKind::Logits => util::logits(&ctx, spec, req),
         TaskKind::Preprocess => util::preprocess(&ctx, spec, req),
+        TaskKind::Classify => classify::classify(&ctx, spec, req),
+        TaskKind::TokenClassify => classify::token_classify(&ctx, spec, req),
+        TaskKind::Score => classify::score(&ctx, spec, req),
+        TaskKind::Similarity => classify::similarity(&ctx, spec, req),
+        TaskKind::Custom => custom::run(&ctx, spec, req),
+        TaskKind::Plugin => plugin::run(&ctx, spec, req, plugins, depth),
     }?;
     if let Some(o) = out.as_object_mut() {
         o.insert("task".into(), json!(name));

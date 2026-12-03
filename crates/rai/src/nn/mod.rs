@@ -5,7 +5,9 @@
 pub mod config;
 #[cfg(feature = "cuda")]
 pub mod cuda;
+pub mod head;
 pub mod transformer;
 
 pub use config::*;
+pub use head::Head;
 pub use transformer::{ForwardOut, KvCache, Linear, Logits, Norm, Transformer};

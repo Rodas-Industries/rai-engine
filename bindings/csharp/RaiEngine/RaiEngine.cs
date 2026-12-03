@@ -171,14 +171,120 @@ public sealed unsafe class RaiEngine : IDisposable
         await worker.ConfigureAwait(false);
     }
 
+    private readonly Dictionary<string, GCHandle> _pipelines = new();
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int OnPipeline(IntPtr user, IntPtr ctx, IntPtr request)
+    {
+        var handler = (Func<RaiPipelineContext, JsonNode, JsonNode>)GCHandle.FromIntPtr(user).Target!;
+        try
+        {
+            var req = JsonNode.Parse(Marshal.PtrToStringUTF8(request) ?? "{}") ?? new JsonObject();
+            var result = handler(new RaiPipelineContext(ctx), req);
+            using var r = new Utf8(result.ToJsonString());
+            IntPtr err = default;
+            if (Native.rai_pipeline_set_result(ctx, r.Ptr, &err) != 0) { Native.Take(err); return 1; }
+            return 0;
+        }
+        catch (Exception e)
+        {
+            using var m = new Utf8($"{e.GetType().Name}: {e.Message}");
+            Native.rai_pipeline_set_error(ctx, m.Ptr);
+            return 1;
+        }
+    }
+
+    /// <summary>
+    /// Run <paramref name="handler"/> for <c>kind = "plugin"</c> tasks (or a task named
+    /// <paramref name="name"/>). It may be invoked from an engine worker thread.
+    /// </summary>
+    public void RegisterPipeline(string name, Func<RaiPipelineContext, JsonNode, JsonNode> handler)
+    {
+        var gch = GCHandle.Alloc(handler);
+        using var n = new Utf8(name);
+        IntPtr err = default;
+        if (Native.rai_engine_register_pipeline(H, n.Ptr, &OnPipeline, GCHandle.ToIntPtr(gch), &err) != 0)
+        {
+            gch.Free();
+            throw Error(err);
+        }
+        lock (_pipelines)
+        {
+            if (_pipelines.Remove(name, out var old)) old.Free();
+            _pipelines[name] = gch;
+        }
+    }
+
+    public void UnregisterPipeline(string name)
+    {
+        using var n = new Utf8(name);
+        IntPtr err = default;
+        if (Native.rai_engine_unregister_pipeline(H, n.Ptr, &err) != 0) throw Error(err);
+        lock (_pipelines)
+        {
+            if (_pipelines.Remove(name, out var old)) old.Free();
+        }
+    }
+
     public void Dispose()
     {
         var h = Interlocked.Exchange(ref _handle, IntPtr.Zero);
         if (h != IntPtr.Zero) Native.rai_engine_free(h);
+        lock (_pipelines)
+        {
+            foreach (var g in _pipelines.Values) g.Free();
+            _pipelines.Clear();
+        }
         GC.SuppressFinalize(this);
     }
 
     ~RaiEngine() => Dispose();
+}
+
+/// <summary>Engine access for a pipeline handler; valid only while the handler runs.</summary>
+public sealed unsafe class RaiPipelineContext
+{
+    private readonly IntPtr _ctx;
+    internal RaiPipelineContext(IntPtr ctx) => _ctx = ctx;
+
+    /// <summary>Ops: task, hidden, head, generate, logprob, tensor, config, params, model.</summary>
+    public JsonNode Call(string op, JsonObject? args = null)
+    {
+        using var o = new Utf8(op);
+        using var a = new Utf8((args ?? new JsonObject()).ToJsonString());
+        IntPtr err = default;
+        var p = Native.rai_pipeline_call(_ctx, o.Ptr, a.Ptr, &err);
+        return p == IntPtr.Zero ? throw RaiEngine.Error(err) : JsonNode.Parse(Native.Take(p)!)!;
+    }
+
+    public JsonNode Task(string task, JsonNode? request = null) =>
+        Call("task", new JsonObject { ["task"] = task, ["request"] = request?.DeepClone() ?? new JsonObject() });
+
+    public float[] Hidden(string? template = null, JsonNode? request = null, string pooling = "last") =>
+        Call("hidden", new JsonObject { ["template"] = template, ["request"] = request?.DeepClone() ?? new JsonObject(), ["pooling"] = pooling })
+            ["vector"]!.AsArray().Select(v => (float)v!).ToArray();
+
+    public float[] Head(string head, IEnumerable<float> input) =>
+        Call("head", new JsonObject { ["head"] = head, ["input"] = new JsonArray(input.Select(v => (JsonNode?)v).ToArray()) })
+            ["output"]!.AsArray().Select(v => (float)v!).ToArray();
+
+    public JsonNode Generate(string? template = null, JsonNode? request = null) =>
+        Call("generate", new JsonObject { ["template"] = template, ["request"] = request?.DeepClone() ?? new JsonObject() });
+
+    public (float LogProb, int Tokens) LogProb(string target, string? template = null, JsonNode? request = null)
+    {
+        var r = Call("logprob", new JsonObject { ["template"] = template, ["request"] = request?.DeepClone() ?? new JsonObject(), ["target"] = target });
+        return ((float)r["logprob"]!, (int)r["tokens"]!);
+    }
+
+    public JsonNode Config() => Call("config");
+
+    /// <summary>Stream an event to the caller; false when the caller cancelled.</summary>
+    public bool Emit(JsonNode ev)
+    {
+        using var e = new Utf8(ev.ToJsonString());
+        return Native.rai_pipeline_emit(_ctx, e.Ptr) == 0;
+    }
 }
 
 /// <summary>Model file utilities.</summary>

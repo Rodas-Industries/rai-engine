@@ -4,6 +4,7 @@
 use crate::device::DeviceConfig;
 pub use crate::model::LoadOptions;
 use crate::model::Model;
+use crate::tasks::plugin::{Pipeline, Plugins};
 use crate::tasks::{self, Limits, StreamFn};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,7 @@ pub struct Engine {
     cfg: EngineConfig,
     pool: rayon::ThreadPool,
     models: RwLock<BTreeMap<String, Arc<Model>>>,
+    plugins: RwLock<Plugins>,
 }
 
 impl Engine {
@@ -40,7 +42,7 @@ impl Engine {
             b = b.num_threads(cfg.threads);
         }
         let pool = b.build().map_err(|e| Error::device(format!("thread pool: {e}")))?;
-        Ok(Engine { cfg, pool, models: RwLock::new(BTreeMap::new()) })
+        Ok(Engine { cfg, pool, models: RwLock::new(BTreeMap::new()), plugins: RwLock::new(Plugins::new()) })
     }
 
     pub fn from_json(config: &str) -> Result<Self> {
@@ -125,7 +127,32 @@ impl Engine {
     /// `item`) and returns `false` to cancel.
     pub fn run(&self, task: &str, req: &Value, stream: Option<StreamFn<'_>>) -> Result<Value> {
         let model = self.route(task, req)?;
-        self.pool.install(|| tasks::run(&model, &self.cfg.limits, task, req, stream))
+        let plugins = self.plugins.read().map_err(|_| Error::model("plugin registry poisoned"))?.clone();
+        self.pool.install(|| tasks::run_with(&model, &self.cfg.limits, &plugins, task, req, stream, 0))
+    }
+
+    /// Register (or replace) a pipeline. It runs for tasks with
+    /// `kind = "plugin"` and `plugin = name` (or named `name`), and for a
+    /// task called `name` when no spec of that name exists.
+    pub fn register_pipeline(&self, name: &str, pipeline: Arc<dyn Pipeline>) -> Result<()> {
+        if name.is_empty() || name.len() > 128 {
+            return Err(Error::request("pipeline name must be 1..=128 characters"));
+        }
+        self.plugins.write().map_err(|_| Error::model("plugin registry poisoned"))?.insert(name.to_string(), pipeline);
+        Ok(())
+    }
+
+    pub fn unregister_pipeline(&self, name: &str) -> Result<()> {
+        self.plugins
+            .write()
+            .map_err(|_| Error::model("plugin registry poisoned"))?
+            .remove(name)
+            .map(|_| ())
+            .ok_or_else(|| Error::not_found(format!("pipeline '{name}' is not registered")))
+    }
+
+    pub fn pipeline_names(&self) -> Vec<String> {
+        self.plugins.read().map(|p| p.keys().cloned().collect()).unwrap_or_default()
     }
 
     pub fn info(&self) -> Value {
@@ -140,6 +167,7 @@ impl Engine {
             "models": models,
             "routes": self.cfg.routes,
             "builtin_tasks": crate::tasks::spec::builtin_specs().keys().cloned().collect::<Vec<_>>(),
+            "pipelines": self.pipeline_names(),
         })
     }
 }

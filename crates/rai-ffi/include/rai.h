@@ -30,7 +30,13 @@ typedef struct RaiEngine rai_engine;
 typedef struct RaiTokenizer rai_tokenizer;
 typedef struct RaiChunkWriter rai_chunk_writer;
 
+typedef struct RaiPipelineCtx rai_pipeline_ctx;
+
 typedef int (*rai_event_cb)(void *user, const char *event_json);
+/* A pipeline (kind = "plugin" task). Call rai_pipeline_set_result() then return 0,
+ * or return non-zero (optionally after rai_pipeline_set_error()). May run on an
+ * engine worker thread; `ctx` is only valid during the call. */
+typedef int (*rai_pipeline_cb)(void *user, rai_pipeline_ctx *ctx, const char *request_json);
 
 /* general */
 const char *rai_version(void);
@@ -46,6 +52,15 @@ int rai_engine_unload_model(const rai_engine *e, const char *name, char **err);
 int rai_engine_rename_model(const rai_engine *e, const char *from, const char *to, char **err);
 char *rai_engine_info(const rai_engine *e, char **err);
 char *rai_engine_run(const rai_engine *e, const char *task, const char *request_json, rai_event_cb cb, void *user, char **err);
+
+/* pipelines (custom code as tasks) */
+int rai_engine_register_pipeline(const rai_engine *e, const char *name, rai_pipeline_cb cb, void *user, char **err);
+int rai_engine_unregister_pipeline(const rai_engine *e, const char *name, char **err);
+/* ops: task, hidden, head, generate, logprob, tensor, config, params, model */
+char *rai_pipeline_call(rai_pipeline_ctx *ctx, const char *op, const char *args_json, char **err);
+int rai_pipeline_set_result(rai_pipeline_ctx *ctx, const char *result_json, char **err);
+int rai_pipeline_set_error(rai_pipeline_ctx *ctx, const char *message);
+int rai_pipeline_emit(rai_pipeline_ctx *ctx, const char *event_json);
 
 /* model files */
 char *rai_model_convert(const char *src, const char *dst, const char *options_json, char **err);

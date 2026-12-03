@@ -38,9 +38,20 @@ pub fn component_tensors(name: &str, c: &ComponentConfig) -> Vec<(String, Vec<us
             v.push((format!("{p}.dec.bias"), vec![pd], Init::Zeros));
         }
         ComponentConfig::Head(h) => {
-            v.push((format!("{p}.weight"), vec![h.out_dim, h.in_dim], Init::Normal(0.02)));
-            if h.bias {
-                v.push((format!("{p}.bias"), vec![h.out_dim], Init::Zeros));
+            let dims = h.layer_dims();
+            let single = h.hidden.is_empty();
+            for (i, (inp, out)) in dims.iter().enumerate() {
+                let l = if single { p.to_string() } else { format!("{p}.layers.{i}") };
+                v.push((format!("{l}.weight"), vec![*out, *inp], Init::Normal(0.02)));
+                // Hidden layers always have a bias; the last layer follows `bias`.
+                if h.bias || i + 1 < dims.len() {
+                    v.push((format!("{l}.bias"), vec![*out], Init::Zeros));
+                }
+            }
+        }
+        ComponentConfig::Custom(c) => {
+            for (t, shape) in &c.tensors {
+                v.push((format!("{p}.{t}"), shape.clone(), Init::Normal(0.02)));
             }
         }
     }
@@ -215,8 +226,16 @@ pub fn preset(name: &str) -> Result<Value> {
     let codec = |geometry: CodecGeometry, k: usize, d: usize| {
         ComponentConfig::VqCodec(CodecConfig { geometry, codebook_size: k, code_dim: d, range: None })
     };
-    let head =
-        |i: usize, o: usize| ComponentConfig::Head(HeadConfig { in_dim: i, out_dim: o, bias: true, labels: vec![] });
+    let head = |i: usize, o: usize| {
+        ComponentConfig::Head(HeadConfig {
+            in_dim: i,
+            out_dim: o,
+            bias: true,
+            hidden: vec![],
+            activation: Default::default(),
+            labels: vec![],
+        })
+    };
     let omni = |d: usize,
                 layers: usize,
                 heads: usize,
@@ -294,6 +313,17 @@ pub fn preset(name: &str) -> Result<Value> {
             c.insert("mesh_codec".into(), codec(CodecGeometry::Mesh { grid: 16, patch: 4 }, 64, 16));
             c.insert("embed_head".into(), head(64, 32));
             c.insert("rerank_head".into(), head(64, 1));
+            c.insert(
+                "ner_head".into(),
+                ComponentConfig::Head(HeadConfig {
+                    in_dim: 64,
+                    out_dim: 5,
+                    bias: true,
+                    hidden: vec![],
+                    activation: Default::default(),
+                    labels: ["O", "B-PER", "I-PER", "B-LOC", "I-LOC"].map(String::from).to_vec(),
+                }),
+            );
             c
         }
         "small-text" => {

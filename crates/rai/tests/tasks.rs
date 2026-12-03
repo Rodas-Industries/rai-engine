@@ -186,3 +186,192 @@ fn text_generation_never_samples_codec_ids() {
     assert!(!ids.is_empty());
     assert!(ids.iter().all(|&i| i < first_range), "{ids:?}");
 }
+
+#[test]
+fn new_builtin_tasks_run() {
+    let e = engine();
+    let s = |extra: Value| {
+        let mut v = json!({ "seed": 3, "max_tokens": 6 });
+        rai::json::merge(&mut v, &extra);
+        v
+    };
+    for (task, req) in [
+        ("translation", json!({ "text": "bonjour", "target_language": "English" })),
+        ("summarization", json!({ "text": "un long texte" })),
+        ("question_answering", json!({ "question": "pourquoi ?", "context": "parce que" })),
+        ("code_generation", json!({ "prompt": "hello world", "language": "rust" })),
+        ("image_captioning", json!({ "image": png() })),
+        ("ocr", json!({ "image": png() })),
+        ("video_captioning", json!({ "video": gif() })),
+        ("audio_captioning", json!({ "audio": wav(0.5) })),
+        ("speech_translation", json!({ "audio": wav(0.5) })),
+    ] {
+        let out = run(&e, task, s(req));
+        assert!(out["text"].is_string(), "{task}");
+    }
+    let ex = run(&e, "extraction", s(json!({ "text": "Jean a 30 ans", "schema": "{\"name\": string}" })));
+    assert!(ex["json_valid"].is_boolean());
+    let f = run(&e, "forecasting", s(json!({ "series": [1, 2, 3, 4], "horizon": 2 })));
+    assert!(f["values"].is_array());
+    assert!(run(&e, "object_detection", s(json!({ "image": png() })))["objects"].is_array());
+    let c = run(&e, "classification", json!({ "text": "super film", "labels": ["cinéma", "sport", "cuisine"] }));
+    assert_eq!(c["method"], "zero_shot");
+    assert!(["cinéma", "sport", "cuisine"].contains(&c["label"].as_str().unwrap()));
+    let sent = run(&e, "sentiment", json!({ "text": "j'adore" }));
+    assert_eq!(sent["labels"].as_array().unwrap().len(), 3);
+    for (task, key, val) in [
+        ("image_classification", "image", png()),
+        ("video_classification", "video", gif()),
+        ("audio_classification", "audio", wav(0.3)),
+        ("mesh_classification", "mesh", b64_encode(OBJ.as_bytes())),
+    ] {
+        let mut req = json!({ "labels": ["a", "b"] });
+        req[key] = json!(val);
+        assert!(run(&e, task, req)["label"].is_string(), "{task}");
+    }
+    let ner = run(&e, "ner", json!({ "text": "Marie habite à Paris" }));
+    assert_eq!(ner["tokens"].as_array().unwrap().last().unwrap()["end"], "Marie habite à Paris".len());
+    let ppl = run(&e, "perplexity", json!({ "text": "le chat dort" }));
+    assert!(ppl["perplexity"].as_f64().unwrap() > 1.0);
+    let sim = run(&e, "similarity", json!({ "a": "chat", "b": "chat" }));
+    assert!((sim["similarity"].as_f64().unwrap() - 1.0).abs() < 1e-4);
+    let sims = run(&e, "similarity", json!({ "source": "chat", "targets": ["chien", "chat"] }));
+    assert_eq!(sims["ranking"][0]["index"], 1);
+    run(&e, "speech_to_speech", s(json!({ "audio": wav(0.3), "max_seconds": 0.2 })));
+    run(&e, "voice_conversion", s(json!({ "audio": wav(0.3), "voice": "grave", "max_seconds": 0.2 })));
+    run(&e, "image_inpainting", s(json!({ "image": png(), "mask": png(), "instruction": "un ciel" })));
+    run(&e, "image_inpainting", s(json!({ "image": png(), "instruction": "sans masque" })));
+    run(&e, "style_transfer", s(json!({ "image": png(), "style": "aquarelle" })));
+    run(&e, "image_variation", s(json!({ "image": png() })));
+    // Tools and JSON mode render and run (a random model rarely emits a call).
+    let tools = json!([{ "type": "function", "function": { "name": "meteo", "parameters": { "type": "object" } } }]);
+    let out = run(
+        &e,
+        "chat",
+        s(json!({ "tools": tools, "response_format": { "type": "json_object" }, "messages": [
+        { "role": "user", "content": "météo ?" },
+        { "role": "assistant", "content": "", "tool_calls": [{ "function": { "name": "meteo", "arguments": "{\"ville\":\"Paris\"}" } }] },
+        { "role": "tool", "content": "{\"temp\": 12}" },
+        { "role": "user", "content": "merci" } ] })),
+    );
+    assert!(out["json_valid"].is_boolean());
+}
+
+fn minecraft_engine() -> (Engine, std::path::PathBuf) {
+    let dir = model_path().parent().unwrap().to_path_buf();
+    let p = dir.join("minecraft.rai");
+    let mut m = rai::init::preset("tiny-omni").unwrap();
+    let c = &mut m["components"];
+    c["state_proj"] = json!({ "kind": "head", "in_dim": 8, "out_dim": 128, "bias": true });
+    c["action_head"] = json!({ "kind": "head", "in_dim": 64, "out_dim": 6, "bias": true, "hidden": [32],
+        "labels": ["forward", "back", "left", "right", "jump", "attack"] });
+    c["camera_head"] = json!({ "kind": "head", "in_dim": 64, "out_dim": 2, "bias": true });
+    c["value_head"] =
+        json!({ "kind": "head", "in_dim": 64, "out_dim": 1, "bias": true, "hidden": [16, 16], "activation": "tanh" });
+    c["world_model"] = json!({ "kind": "custom", "tensors": { "transition": [4, 4] }, "config": { "biomes": 3 } });
+    m["tasks"] = json!({
+        "minecraft_agent": {
+            "kind": "custom",
+            "description": "Play Minecraft: screen + state → action, camera, value, thought, plan",
+            "template": "<|im_start|>system\nYou play Minecraft.<|im_end|>\n<|im_start|>user\nGoal: {goal}\nInventory: {inventory}\nState: {state}\nScreen: {frame}<|im_end|>\n<|im_start|>assistant\n",
+            "inputs": {
+                "frame": { "type": "image" },
+                "state": { "type": "vector", "projector": "state_proj" },
+                "inventory": { "type": "json", "default": {} },
+                "goal": { "type": "text", "default": "survive" }
+            },
+            "outputs": {
+                "action": { "type": "choice", "head": "action_head" },
+                "camera": { "type": "vector", "head": "camera_head", "activation": "tanh", "scale": [180, 90],
+                            "labels": ["yaw", "pitch"] },
+                "value": { "type": "score", "head": "value_head" },
+                "mood": { "type": "choice", "labels": ["calm", "danger"], "prefix": "\nmood:" },
+                "keys": { "type": "choices", "head": "action_head", "threshold": 0.0 },
+                "thought": { "type": "text", "prefix": "thought: ", "defaults": { "max_tokens": 5 } },
+                "plan": { "type": "json", "prefix": "plan: ", "defaults": { "max_tokens": 5 } },
+                "memory": { "type": "embedding" },
+                "sketch": { "type": "media", "modality": "image" }
+            }
+        },
+        "bot": { "kind": "plugin", "plugin": "minecraft_planner", "config": { "lookahead": 2 } }
+    });
+    rai::init::init_model(&p, m, 21, DType::F32).unwrap();
+    let mut cfg = EngineConfig::default();
+    cfg.device.mode = rai::device::DeviceMode::Cpu;
+    let e = Engine::new(cfg).unwrap();
+    e.load_model("mc", &p, &LoadOptions::default()).unwrap();
+    (e, p)
+}
+
+#[test]
+fn custom_task_minecraft_agent() {
+    let (e, _) = minecraft_engine();
+    let req = json!({ "frame": png(), "state": [20.0, 1.0, 0.5, 0.0, 64.0, 0.0, 1.0, 0.0],
+        "inventory": { "wood": 3, "stone_pickaxe": 1 }, "seed": 5 });
+    let out = run(&e, "minecraft_agent", req.clone());
+    let o = &out["outputs"];
+    assert!(["forward", "back", "left", "right", "jump", "attack"].contains(&o["action"]["label"].as_str().unwrap()));
+    let probs: f64 = o["action"]["probabilities"].as_object().unwrap().values().map(|v| v.as_f64().unwrap()).sum();
+    assert!((probs - 1.0).abs() < 1e-4);
+    let cam = o["camera"]["values"].as_array().unwrap();
+    assert!(cam[0].as_f64().unwrap().abs() <= 180.0 && cam[1].as_f64().unwrap().abs() <= 90.0);
+    assert!(o["camera"]["named"]["yaw"].is_number());
+    assert!(o["value"]["value"].is_number());
+    assert!(["calm", "danger"].contains(&o["mood"]["label"].as_str().unwrap()));
+    assert_eq!(o["keys"]["selected"].as_array().unwrap().len(), 6); // threshold 0 keeps all
+    assert!(o["thought"]["text"].is_string() && o["plan"].get("json").is_some());
+    assert_eq!(o["memory"]["embedding"].as_array().unwrap().len(), 64);
+    assert_eq!(o["sketch"]["mime"], "image/png");
+
+    // Masks restrict choices; `outputs` selects which outputs to compute.
+    let mut masked = req.clone();
+    masked["masks"] = json!({ "action": ["jump"] });
+    masked["outputs"] = json!(["action"]);
+    let out = run(&e, "minecraft_agent", masked);
+    assert_eq!(out["outputs"]["action"]["label"], "jump");
+    assert_eq!(out["outputs"].as_object().unwrap().len(), 1);
+    // Wrong vector size is a request error, not a crash.
+    let mut bad = req;
+    bad["state"] = json!([1.0, 2.0]);
+    assert!(e.run("minecraft_agent", &bad, None).is_err());
+}
+
+#[test]
+fn plugin_pipelines() {
+    let (e, _) = minecraft_engine();
+    use rai::tasks::plugin::PluginContext;
+    e.register_pipeline(
+        "minecraft_planner",
+        std::sync::Arc::new(|ctx: &PluginContext<'_, '_>, req: &Value| -> rai::Result<Value> {
+            let lookahead = ctx.config()["lookahead"].as_u64().unwrap_or(1);
+            let hidden = ctx.hidden(Some("Goal: {goal}"), req, rai::tasks::spec::Pooling::Last)?;
+            let value = ctx.head("value_head", &hidden)?;
+            let w = ctx.tensor("world_model", "transition")?;
+            let step = ctx.run_task("completion", &json!({ "prompt": "next step:", "max_tokens": 3, "seed": 1 }))?;
+            let (lp, n) = ctx.logprob(Some("Goal: {goal}\nAction:"), req, " jump")?;
+            ctx.emit(json!({ "type": "progress", "step": 1 }));
+            Ok(json!({ "lookahead": lookahead, "value": value[0], "transition_shape": w.shape,
+                "step": step["text"], "jump_logprob": lp, "tokens": n }))
+        }),
+    )
+    .unwrap();
+    let out = run(&e, "bot", json!({ "goal": "build a house" }));
+    assert_eq!(out["lookahead"], 2);
+    assert_eq!(out["transition_shape"], json!([4, 4]));
+    assert!(out["jump_logprob"].as_f64().unwrap() < 0.0);
+    // A registered pipeline is also callable by its own name.
+    let out = run(&e, "minecraft_planner", json!({ "goal": "x" }));
+    assert_eq!(out["task"], "minecraft_planner");
+    // Through the JSON dispatcher used by the C ABI.
+    e.register_pipeline(
+        "echo",
+        std::sync::Arc::new(|ctx: &PluginContext<'_, '_>, req: &Value| {
+            ctx.call("head", &json!({ "head": "camera_head", "input": vec![0.1f32; 64] }))
+                .map(|h| json!({ "req": req, "head": h }))
+        }),
+    )
+    .unwrap();
+    assert_eq!(run(&e, "echo", json!({ "a": 1 }))["head"]["output"].as_array().unwrap().len(), 2);
+    e.unregister_pipeline("echo").unwrap();
+    assert!(e.run("echo", &json!({}), None).is_err());
+}

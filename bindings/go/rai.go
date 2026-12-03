@@ -16,6 +16,12 @@ package rai
 extern int raiGoEvent(void *user, char *event_json);
 static int rai_go_trampoline(void *user, const char *ev) { return raiGoEvent(user, (char *)ev); }
 static rai_event_cb rai_go_cb(void) { return rai_go_trampoline; }
+
+extern int raiGoPipeline(void *user, rai_pipeline_ctx *ctx, char *request_json);
+static int rai_go_pipeline_trampoline(void *user, rai_pipeline_ctx *ctx, const char *req) {
+  return raiGoPipeline(user, ctx, (char *)req);
+}
+static rai_pipeline_cb rai_go_pipeline_cb(void) { return rai_go_pipeline_trampoline; }
 */
 import "C"
 
@@ -67,8 +73,90 @@ func Version() string { return C.GoString(C.rai_version()) }
 
 // Engine is safe for concurrent use.
 type Engine struct {
-	mu sync.RWMutex
-	h  *C.rai_engine
+	mu        sync.RWMutex
+	h         *C.rai_engine
+	pipelines map[string]cgo.Handle
+}
+
+// PipelineFunc implements a `kind = "plugin"` task. It may run on an engine thread.
+type PipelineFunc func(ctx *PipelineContext, request map[string]any) (any, error)
+
+// PipelineContext gives a pipeline access to the model; valid only during the call.
+type PipelineContext struct {
+	c *C.rai_pipeline_ctx
+}
+
+// Call runs an engine helper: task, hidden, head, generate, logprob, tensor, config, params, model.
+func (p *PipelineContext) Call(op string, args map[string]any) (map[string]any, error) {
+	b, err := json.Marshal(args)
+	if err != nil {
+		return nil, err
+	}
+	co, ca := cs(op), cs(string(b))
+	defer C.free(unsafe.Pointer(co))
+	defer C.free(unsafe.Pointer(ca))
+	var cerr *C.char
+	return decode(C.rai_pipeline_call(p.c, co, ca, &cerr), cerr)
+}
+
+// Emit streams an event to the caller; false when the caller cancelled.
+func (p *PipelineContext) Emit(event any) bool {
+	b, _ := json.Marshal(event)
+	ce := cs(string(b))
+	defer C.free(unsafe.Pointer(ce))
+	return C.rai_pipeline_emit(p.c, ce) == 0
+}
+
+//export raiGoPipeline
+func raiGoPipeline(user unsafe.Pointer, ctx *C.rai_pipeline_ctx, req *C.char) C.int {
+	f := cgo.Handle(uintptr(user)).Value().(PipelineFunc)
+	var request map[string]any
+	if err := json.Unmarshal([]byte(C.GoString(req)), &request); err != nil {
+		request = map[string]any{}
+	}
+	fail := func(msg string) C.int {
+		cm := cs(msg)
+		defer C.free(unsafe.Pointer(cm))
+		C.rai_pipeline_set_error(ctx, cm)
+		return 1
+	}
+	result, err := f(&PipelineContext{c: ctx}, request)
+	if err != nil {
+		return fail(err.Error())
+	}
+	b, err := json.Marshal(result)
+	if err != nil {
+		return fail(err.Error())
+	}
+	cr := cs(string(b))
+	defer C.free(unsafe.Pointer(cr))
+	var cerr *C.char
+	if C.rai_pipeline_set_result(ctx, cr, &cerr) != 0 {
+		return fail(errFrom(cerr).Error())
+	}
+	return 0
+}
+
+// RegisterPipeline runs f for `kind = "plugin"` tasks (or a task named name).
+func (e *Engine) RegisterPipeline(name string, f PipelineFunc) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	h := cgo.NewHandle(f)
+	cn := cs(name)
+	defer C.free(unsafe.Pointer(cn))
+	var cerr *C.char
+	if C.rai_engine_register_pipeline(e.h, cn, C.rai_go_pipeline_cb(), unsafe.Pointer(uintptr(h)), &cerr) != 0 {
+		h.Delete()
+		return errFrom(cerr)
+	}
+	if e.pipelines == nil {
+		e.pipelines = map[string]cgo.Handle{}
+	}
+	if old, ok := e.pipelines[name]; ok {
+		old.Delete()
+	}
+	e.pipelines[name] = h
+	return nil
 }
 
 // NewEngine creates an engine from a config (nil = defaults).
@@ -101,6 +189,10 @@ func (e *Engine) Close() {
 		C.rai_engine_free(e.h)
 		e.h = nil
 	}
+	for _, h := range e.pipelines {
+		h.Delete()
+	}
+	e.pipelines = nil
 }
 
 func decode(p *C.char, cerr *C.char) (map[string]any, error) {

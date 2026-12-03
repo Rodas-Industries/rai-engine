@@ -200,16 +200,63 @@ impl CodecGeometry {
     }
 }
 
-/// Linear head (rerank score, embedding projection, classifier, ...).
+/// Activation between the layers of an MLP head.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HeadActivation {
+    #[default]
+    Gelu,
+    Relu,
+    Silu,
+    Tanh,
+}
+
+/// Head on hidden states: a linear layer, or an MLP when `hidden` is set.
+/// Used for embeddings, rerank scores, classifiers, action/value/regression
+/// outputs (custom tasks) and as *projectors* that turn a numeric vector into
+/// `tokens` embedding rows for the LM (`out_dim = tokens × lm.dim`).
+///
+/// Tensors: linear → `p.weight [out, in]`, `p.bias [out]`; MLP →
+/// `p.layers.{i}.weight` / `.bias` for `i in 0..=hidden.len()`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HeadConfig {
     pub in_dim: usize,
     pub out_dim: usize,
     #[serde(default)]
     pub bias: bool,
-    /// Optional label names for classifier heads.
+    /// Hidden layer widths (empty = a single linear layer).
+    #[serde(default)]
+    pub hidden: Vec<usize>,
+    #[serde(default)]
+    pub activation: HeadActivation,
+    /// Optional label names for classifier heads (`labels.len() == out_dim`).
     #[serde(default)]
     pub labels: Vec<String>,
+}
+
+impl HeadConfig {
+    /// `(in, out)` of every layer.
+    pub fn layer_dims(&self) -> Vec<(usize, usize)> {
+        let mut dims = Vec::with_capacity(self.hidden.len() + 1);
+        let mut prev = self.in_dim;
+        for &h in &self.hidden {
+            dims.push((prev, h));
+            prev = h;
+        }
+        dims.push((prev, self.out_dim));
+        dims
+    }
+}
+
+/// Free-form component for hyper-custom models: named tensors (shapes
+/// declared here, stored as `p.<tensor>`) and an arbitrary `config` object,
+/// both handed to plugins (`kind = "plugin"` tasks).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct CustomComponentConfig {
+    #[serde(default)]
+    pub tensors: std::collections::BTreeMap<String, Vec<usize>>,
+    #[serde(default)]
+    pub config: serde_json::Value,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -218,4 +265,5 @@ pub enum ComponentConfig {
     Transformer(TransformerConfig),
     VqCodec(CodecConfig),
     Head(HeadConfig),
+    Custom(CustomComponentConfig),
 }

@@ -43,7 +43,13 @@ rai_engine_free(e);
 
 Other entry points: task specs (`rai_task_specs`), model files (`rai_model_convert`, `rai_model_inspect`,
 `rai_model_init`, `rai_model_preset`), preprocessing (`rai_preprocess`),
-tokenizer (`rai_tokenizer_*`) and token chunks (`rai_chunk_*`).
+tokenizer (`rai_tokenizer_*`), token chunks (`rai_chunk_*`) and pipelines
+(`rai_engine_register_pipeline`, `rai_engine_unregister_pipeline`,
+`rai_pipeline_call`, `rai_pipeline_set_result`, `rai_pipeline_set_error`,
+`rai_pipeline_emit`): application code that runs as a task, see
+[`TASKS.md`](TASKS.md#plugins-code-as-a-task). A pipeline callback receives the
+request JSON and an opaque context valid only during the call; it must call
+`rai_pipeline_set_result` and return 0, or return non-zero.
 
 ## Writing a new binding
 

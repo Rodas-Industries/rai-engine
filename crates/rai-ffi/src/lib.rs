@@ -232,6 +232,140 @@ pub unsafe extern "C" fn rai_engine_run(
     })
 }
 
+// ---------------------------------------------------------------- pipelines
+
+/// Context handed to a pipeline callback; valid only during that callback.
+pub struct RaiPipelineCtx {
+    pc: *const std::ffi::c_void,
+    result: Option<Value>,
+    error: Option<String>,
+}
+
+/// Pipeline callback: return 0 after `rai_pipeline_set_result`, non-zero on
+/// failure (optionally after `rai_pipeline_set_error`).
+pub type RaiPipelineCb =
+    Option<unsafe extern "C" fn(user: *mut c_void, ctx: *mut RaiPipelineCtx, request_json: *const c_char) -> c_int>;
+
+struct FfiPipeline {
+    cb: unsafe extern "C" fn(*mut c_void, *mut RaiPipelineCtx, *const c_char) -> c_int,
+    user: *mut c_void,
+}
+
+// SAFETY: the registrant promises the callback and `user` may be used from
+// engine worker threads (documented in rai.h).
+unsafe impl Send for FfiPipeline {}
+unsafe impl Sync for FfiPipeline {}
+
+impl rai::tasks::plugin::Pipeline for FfiPipeline {
+    fn run(&self, pc: &rai::tasks::plugin::PluginContext<'_, '_>, request: &Value) -> rai::Result<Value> {
+        let mut slot = RaiPipelineCtx {
+            pc: (pc as *const rai::tasks::plugin::PluginContext<'_, '_>).cast(),
+            result: None,
+            error: None,
+        };
+        let req = CString::new(request.to_string().replace('\0', "\u{FFFD}")).unwrap_or_default();
+        // SAFETY: callback contract; `slot` and `req` outlive the call.
+        let rc = unsafe { (self.cb)(self.user, &mut slot, req.as_ptr()) };
+        match (rc, slot.result, slot.error) {
+            (0, Some(v), _) => Ok(v),
+            (0, None, _) => Err(Error::model("pipeline returned without calling rai_pipeline_set_result")),
+            (_, _, Some(e)) => Err(Error::model(format!("pipeline failed: {e}"))),
+            (rc, _, None) => Err(Error::model(format!("pipeline failed with code {rc}"))),
+        }
+    }
+}
+
+/// Register (or replace) a pipeline implemented by `cb`. See `kind = "plugin"` tasks.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rai_engine_register_pipeline(
+    e: *const RaiEngine,
+    name: *const c_char,
+    cb: RaiPipelineCb,
+    user: *mut c_void,
+    err: *mut *mut c_char,
+) -> c_int {
+    guard(err, 1, || {
+        let cb = cb.ok_or_else(|| Error::request("callback is NULL"))?;
+        // SAFETY: forwarded.
+        let (eng, name) = unsafe { (engine(e)?, cstr(name, "name")?) };
+        eng.register_pipeline(name, std::sync::Arc::new(FfiPipeline { cb, user }))?;
+        Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rai_engine_unregister_pipeline(
+    e: *const RaiEngine,
+    name: *const c_char,
+    err: *mut *mut c_char,
+) -> c_int {
+    guard(err, 1, || {
+        // SAFETY: forwarded.
+        unsafe { engine(e)?.unregister_pipeline(cstr(name, "name")?)? };
+        Ok(0)
+    })
+}
+
+unsafe fn pipeline_ctx<'a>(ctx: *mut RaiPipelineCtx) -> Result<&'a mut RaiPipelineCtx, Error> {
+    if ctx.is_null() {
+        return Err(Error::request("pipeline context is NULL"));
+    }
+    // SAFETY: produced by FfiPipeline::run and only valid during the callback.
+    Ok(unsafe { &mut *ctx })
+}
+
+/// Call an engine helper from a pipeline: ops `task`, `hidden`, `head`,
+/// `generate`, `logprob`, `tensor`, `config`, `params`, `model`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rai_pipeline_call(
+    ctx: *mut RaiPipelineCtx,
+    op: *const c_char,
+    args_json: *const c_char,
+    err: *mut *mut c_char,
+) -> *mut c_char {
+    guard(err, std::ptr::null_mut(), || {
+        // SAFETY: forwarded; `pc` points to a live PluginContext during the callback.
+        let (slot, op, args) = unsafe { (pipeline_ctx(ctx)?, cstr(op, "op")?, opt_json(args_json)?) };
+        let pc = unsafe { &*(slot.pc as *const rai::tasks::plugin::PluginContext<'_, '_>) };
+        Ok(to_c(pc.call(op, &args)?.to_string()))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rai_pipeline_set_result(
+    ctx: *mut RaiPipelineCtx,
+    result_json: *const c_char,
+    err: *mut *mut c_char,
+) -> c_int {
+    guard(err, 1, || {
+        // SAFETY: forwarded.
+        let (slot, v) = unsafe { (pipeline_ctx(ctx)?, opt_json(result_json)?) };
+        slot.result = Some(v);
+        Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rai_pipeline_set_error(ctx: *mut RaiPipelineCtx, message: *const c_char) -> c_int {
+    guard(std::ptr::null_mut(), 1, || {
+        // SAFETY: forwarded.
+        let (slot, msg) = unsafe { (pipeline_ctx(ctx)?, cstr(message, "message")?) };
+        slot.error = Some(msg.to_string());
+        Ok(0)
+    })
+}
+
+/// Stream an event to the caller of the task. Returns 0 to continue, 1 when cancelled.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rai_pipeline_emit(ctx: *mut RaiPipelineCtx, event_json: *const c_char) -> c_int {
+    guard(std::ptr::null_mut(), 1, || {
+        // SAFETY: forwarded.
+        let (slot, ev) = unsafe { (pipeline_ctx(ctx)?, opt_json(event_json)?) };
+        let pc = unsafe { &*(slot.pc as *const rai::tasks::plugin::PluginContext<'_, '_>) };
+        Ok(if pc.emit(ev) { 0 } else { 1 })
+    })
+}
+
 // ------------------------------------------------------------------- models
 
 /// Convert a model file (e.g. to q8_0/f16). options: `{"dtype": "q8_0", "manifest": {...patch}}`.

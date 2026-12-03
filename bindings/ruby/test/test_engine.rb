@@ -19,3 +19,18 @@ class EngineTest < Minitest::Test
     end
   end
 end
+
+class PipelineTest < Minitest::Test
+  def test_ruby_pipeline
+    path = File.join(Dir.mktmpdir, "m.rai")
+    RaiEngine.init_model(path, preset: "tiny-omni", seed: 5)
+    e = RaiEngine::Engine.new(device: { mode: "cpu" })
+    e.load_model("main", path)
+    e.register_pipeline("rb_bot") do |ctx, req|
+      h = ctx.hidden("Goal: {goal}", req)
+      { "score" => ctx.head("rerank_head", h).first, "goal" => req["goal"] }
+    end
+    out = e.run("rb_bot", goal: "maison")
+    assert_equal "maison", out["goal"]
+  end
+end

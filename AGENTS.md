@@ -20,7 +20,8 @@ every language binds it the same way. It powers *rodasai*
 | `crates/rai/src/format/` | `.rai` model container, `.raic` Zstd token chunks (≤ 5,410,000 tokens) |
 | `crates/rai/src/tokenizer/` | byte-level BPE: pre-tokenizer, trainer, encoder, streaming decoder |
 | `crates/rai/src/modality/` | image / audio (mel) / video (GIF, Y4M) / 3D (OBJ, PLY, voxels) pre/post-processing, VQ codec |
-| `crates/rai/src/tasks/` | declarative task specs (`spec.rs`), templates (`prompt.rs`), pipelines: `generate`, `media`, `score`, `util` |
+| `crates/rai/src/tasks/` | declarative task specs (`spec.rs`), templates and typed inputs (`prompt.rs`), pipelines: `generate` (tools, JSON), `media`, `score`, `classify`, `custom` (multi-output), `plugin` (registered code), `util` |
+| `crates/rai/src/nn/head.rs` | linear / MLP heads (classifiers, projectors, value heads) |
 | `crates/rai/src/model.rs` | manifest, component loading, device placement |
 | `crates/rai/src/engine.rs` | model registry, routing, hot swap, thread pool |
 | `crates/rai/src/init.rs` | presets + random init; canonical tensor names per component |

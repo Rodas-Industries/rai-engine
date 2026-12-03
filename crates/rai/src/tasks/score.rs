@@ -10,12 +10,12 @@ use crate::{Error, Result};
 use rayon::prelude::*;
 use serde_json::{Value, json};
 
-fn forward_hidden(lm: &Transformer, p: &Prompt) -> Result<Mat> {
+pub(crate) fn forward_hidden(lm: &Transformer, p: &Prompt) -> Result<Mat> {
     let mut cache = lm.new_cache(p.len())?;
     Ok(lm.forward(p.to_input(lm)?, &mut cache, Logits::None)?.hidden)
 }
 
-fn pool(h: &Mat, pooling: Pooling) -> Vec<f32> {
+pub(crate) fn pool(h: &Mat, pooling: Pooling) -> Vec<f32> {
     match pooling {
         Pooling::Last => h.row(h.rows - 1).to_vec(),
         Pooling::Mean => {
@@ -31,7 +31,7 @@ fn pool(h: &Mat, pooling: Pooling) -> Vec<f32> {
     }
 }
 
-fn inputs(req: &Value, key: &str, max: usize) -> Result<Vec<String>> {
+pub(crate) fn inputs(req: &Value, key: &str, max: usize) -> Result<Vec<String>> {
     let v = req.get(key).ok_or_else(|| Error::request(format!("missing '{key}'")))?;
     let out: Vec<String> = match v {
         Value::String(s) => vec![s.clone()],
@@ -124,7 +124,7 @@ pub fn continuation_logprob(lm: &Transformer, context: &Prompt, target: &[u32]) 
     Ok((lp, target.len()))
 }
 
-fn render_with(ctx: &RunCtx, spec: &TaskSpec, template: &str, req: &Value) -> Result<Prompt> {
+pub(crate) fn render_with(ctx: &RunCtx, spec: &TaskSpec, template: &str, req: &Value) -> Result<Prompt> {
     let mut p = Prompt::default();
     prompt::render(ctx, spec, template, req, &mut p)?;
     Ok(p)
@@ -176,22 +176,52 @@ pub fn rerank(ctx: &RunCtx, spec: &TaskSpec, req: &Value) -> Result<Value> {
     Ok(json!({ "results": out, "method": method }))
 }
 
+/// Log-likelihood of each option as a continuation of `context`.
+pub(crate) fn zero_shot_scores(
+    ctx: &RunCtx,
+    spec: &TaskSpec,
+    lm: &Transformer,
+    context: &Prompt,
+    options: &[String],
+    target_template: &str,
+    length_norm: bool,
+) -> Result<Vec<f32>> {
+    options
+        .par_iter()
+        .map(|o| {
+            let mut tp = Prompt::default();
+            prompt::render(ctx, spec, target_template, &json!({ "option": o }), &mut tp)?;
+            let (lp, n) = continuation_logprob(lm, context, &tp.token_ids())?;
+            Ok(if length_norm { lp / n.max(1) as f32 } else { lp })
+        })
+        .collect()
+}
+
+/// Embeddings of `texts` rendered through the spec template (field `input`).
+pub(crate) fn embed_texts(ctx: &RunCtx, spec: &TaskSpec, texts: &[String], pooling: Pooling) -> Result<Vec<Vec<f32>>> {
+    let lm = ctx.model.transformer(&spec.lm)?;
+    let head = spec.head.as_ref().and_then(|h| ctx.model.heads.get(h));
+    texts
+        .par_iter()
+        .map(|t| {
+            let p = render_with(ctx, spec, &spec.template, &json!({ "input": t }))?;
+            let mut v = pool(&forward_hidden(lm, &p)?, pooling);
+            if let Some(h) = head {
+                v = h.apply(&v)?;
+            }
+            ops::l2_normalize(&mut v);
+            Ok(v)
+        })
+        .collect()
+}
+
 pub fn decision(ctx: &RunCtx, spec: &TaskSpec, req: &Value) -> Result<Value> {
     let lm = ctx.model.transformer(&spec.lm)?;
     let options = inputs(req, "options", ctx.limits.max_inputs)?;
     let context = render_with(ctx, spec, &spec.template, req)?;
     let target_t = spec.target_template.clone().unwrap_or_else(|| " {option}".into());
     let length_norm = ctx.param_str("normalize").unwrap_or("mean") != "sum";
-    let scores: Vec<Result<f32>> = options
-        .par_iter()
-        .map(|o| {
-            let mut tp = Prompt::default();
-            prompt::render(ctx, spec, &target_t, &json!({ "option": o }), &mut tp)?;
-            let (lp, n) = continuation_logprob(lm, &context, &tp.token_ids())?;
-            Ok(if length_norm { lp / n.max(1) as f32 } else { lp })
-        })
-        .collect();
-    let scores: Vec<f32> = scores.into_iter().collect::<Result<_>>()?;
+    let scores = zero_shot_scores(ctx, spec, lm, &context, &options, &target_t, length_norm)?;
     let temp = ctx.param_f32("temperature").unwrap_or(1.0).max(1e-3);
     let mut probs: Vec<f32> = scores.iter().map(|s| s / temp).collect();
     ops::softmax_inplace(&mut probs);

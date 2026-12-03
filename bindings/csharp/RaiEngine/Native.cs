@@ -40,6 +40,14 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)]
     internal static partial IntPtr rai_engine_run(IntPtr e, byte* task, byte* request,
         delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int> cb, IntPtr user, IntPtr* err);
+    [LibraryImport(Lib)]
+    internal static partial int rai_engine_register_pipeline(IntPtr e, byte* name,
+        delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, int> cb, IntPtr user, IntPtr* err);
+    [LibraryImport(Lib)] internal static partial int rai_engine_unregister_pipeline(IntPtr e, byte* name, IntPtr* err);
+    [LibraryImport(Lib)] internal static partial IntPtr rai_pipeline_call(IntPtr ctx, byte* op, byte* args, IntPtr* err);
+    [LibraryImport(Lib)] internal static partial int rai_pipeline_set_result(IntPtr ctx, byte* result, IntPtr* err);
+    [LibraryImport(Lib)] internal static partial int rai_pipeline_set_error(IntPtr ctx, byte* message);
+    [LibraryImport(Lib)] internal static partial int rai_pipeline_emit(IntPtr ctx, byte* ev);
     [LibraryImport(Lib)] internal static partial IntPtr rai_model_convert(byte* src, byte* dst, byte* options, IntPtr* err);
     [LibraryImport(Lib)] internal static partial IntPtr rai_model_inspect(byte* path, IntPtr* err);
     [LibraryImport(Lib)] internal static partial IntPtr rai_model_init(byte* path, byte* options, IntPtr* err);
