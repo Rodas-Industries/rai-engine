@@ -251,7 +251,9 @@ fn new_builtin_tasks_run() {
 
 fn minecraft_engine() -> (Engine, std::path::PathBuf) {
     let dir = model_path().parent().unwrap().to_path_buf();
-    let p = dir.join("minecraft.rai");
+    // Tests run in parallel: each call writes its own file (the writer's `.tmp` would collide).
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let p = dir.join(format!("minecraft-{}.rai", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let mut m = rai::init::preset("tiny-omni").unwrap();
     let c = &mut m["components"];
     c["state_proj"] = json!({ "kind": "head", "in_dim": 8, "out_dim": 128, "bias": true });
