@@ -198,10 +198,7 @@ fn new_builtin_tasks_run() {
     for (task, req) in [
         ("translation", json!({ "text": "bonjour", "target_language": "English" })),
         ("summarization", json!({ "text": "un long texte" })),
-        ("question_answering", json!({ "question": "pourquoi ?", "context": "parce que" })),
-        ("code_generation", json!({ "prompt": "hello world", "language": "rust" })),
         ("image_captioning", json!({ "image": png() })),
-        ("ocr", json!({ "image": png() })),
         ("video_captioning", json!({ "video": gif() })),
         ("audio_captioning", json!({ "audio": wav(0.5) })),
         ("speech_translation", json!({ "audio": wav(0.5) })),
@@ -211,14 +208,10 @@ fn new_builtin_tasks_run() {
     }
     let ex = run(&e, "extraction", s(json!({ "text": "Jean a 30 ans", "schema": "{\"name\": string}" })));
     assert!(ex["json_valid"].is_boolean());
-    let f = run(&e, "forecasting", s(json!({ "series": [1, 2, 3, 4], "horizon": 2 })));
-    assert!(f["values"].is_array());
     assert!(run(&e, "object_detection", s(json!({ "image": png() })))["objects"].is_array());
     let c = run(&e, "classification", json!({ "text": "super film", "labels": ["cinéma", "sport", "cuisine"] }));
     assert_eq!(c["method"], "zero_shot");
     assert!(["cinéma", "sport", "cuisine"].contains(&c["label"].as_str().unwrap()));
-    let sent = run(&e, "sentiment", json!({ "text": "j'adore" }));
-    assert_eq!(sent["labels"].as_array().unwrap().len(), 3);
     for (task, key, val) in [
         ("image_classification", "image", png()),
         ("video_classification", "video", gif()),
@@ -237,12 +230,11 @@ fn new_builtin_tasks_run() {
     assert!((sim["similarity"].as_f64().unwrap() - 1.0).abs() < 1e-4);
     let sims = run(&e, "similarity", json!({ "source": "chat", "targets": ["chien", "chat"] }));
     assert_eq!(sims["ranking"][0]["index"], 1);
-    run(&e, "speech_to_speech", s(json!({ "audio": wav(0.3), "max_seconds": 0.2 })));
     run(&e, "voice_conversion", s(json!({ "audio": wav(0.3), "voice": "grave", "max_seconds": 0.2 })));
     run(&e, "image_inpainting", s(json!({ "image": png(), "mask": png(), "instruction": "un ciel" })));
     run(&e, "image_inpainting", s(json!({ "image": png(), "instruction": "sans masque" })));
-    run(&e, "style_transfer", s(json!({ "image": png(), "style": "aquarelle" })));
     run(&e, "image_variation", s(json!({ "image": png() })));
+    run(&e, "image_variation", s(json!({ "image": png(), "instruction": "aquarelle" })));
     // Tools and JSON mode render and run (a random model rarely emits a call).
     let tools = json!([{ "type": "function", "function": { "name": "meteo", "parameters": { "type": "object" } } }]);
     let out = run(

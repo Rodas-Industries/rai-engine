@@ -382,22 +382,6 @@ pub fn builtin_specs() -> BTreeMap<String, Value> {
             json!({ "temperature": 0.3, "max_tokens": 512 }),
         ),
     );
-    add(
-        "question_answering",
-        chat_task(
-            "Answer a question, optionally from a context",
-            "{context?}\n\nQuestion: {question}",
-            json!({ "temperature": 0.2 }),
-        ),
-    );
-    add(
-        "code_generation",
-        chat_task(
-            "Write code",
-            "Write {language?} code for the following request. Answer with code only.\n\n{prompt}",
-            json!({ "temperature": 0.2, "max_tokens": 1024 }),
-        ),
-    );
     let mut extraction = chat_task(
         "Extract structured data as JSON",
         "Extract the following information from the text and answer with JSON only.\nSchema: {schema}\n\nText:\n{text}",
@@ -405,23 +389,10 @@ pub fn builtin_specs() -> BTreeMap<String, Value> {
     );
     extraction["parse"] = json!("json");
     add("extraction", extraction);
-    let mut forecasting = chat_task(
-        "Forecast the next values of a numeric series",
-        "Series: {series}\nPredict the next {horizon} values. Answer with numbers only, separated by commas.",
-        json!({ "horizon": 5, "temperature": 0.0 }),
-    );
-    forecasting["parse"] = json!("numbers");
-    add("forecasting", forecasting);
     add(
         "classification",
         json!({ "kind": "classify", "description": "Classify a text among labels (head or zero-shot)",
         "template": "<|decision|>{text}\nCategory:", "head": "classify_head", "pooling": "last" }),
-    );
-    add(
-        "sentiment",
-        json!({ "kind": "classify", "description": "Sentiment of a text",
-        "template": "<|decision|>{text}\nSentiment:", "head": "sentiment_head", "pooling": "last",
-        "labels": ["negative", "neutral", "positive"] }),
     );
     add(
         "ner",
@@ -441,13 +412,6 @@ pub fn builtin_specs() -> BTreeMap<String, Value> {
 
     // ---- vision / audio / 3D understanding ----------------------------------
     add("image_captioning", understand("image", "Describe this image in one sentence.", "Caption an image"));
-    let mut ocr = understand(
-        "image",
-        "Transcribe all the text visible in this image, preserving line breaks.",
-        "Read text in an image (OCR)",
-    );
-    ocr["defaults"]["temperature"] = json!(0.0);
-    add("ocr", ocr);
     let mut det = understand(
         "image",
         "List every object in this image as JSON: [{\"label\": \"...\", \"box\": [x0, y0, x1, y1]}] with coordinates between 0 and 1.",
@@ -475,12 +439,6 @@ pub fn builtin_specs() -> BTreeMap<String, Value> {
         "defaults": { "target_language": "English", "temperature": 0.0, "max_tokens": 448 } }),
     );
     add(
-        "speech_to_speech",
-        json!({ "kind": "media", "description": "Speech to speech (translation or restyling)", "output": "audio",
-        "template": "{audio_tokens}<|tts|>{target_language?}<|audio_start|>", "length": "variable", "end_token": "<|audio_end|>",
-        "defaults": { "max_seconds": 30.0, "temperature": 0.8 } }),
-    );
-    add(
         "voice_conversion",
         json!({ "kind": "media", "description": "Change the voice of a recording", "output": "audio",
         "template": "{audio_tokens}<|edit|>voice: {voice}<|audio_start|>", "length": "variable", "end_token": "<|audio_end|>",
@@ -497,15 +455,9 @@ pub fn builtin_specs() -> BTreeMap<String, Value> {
         "defaults": { "temperature": 0.9, "top_k": 200 } }),
     );
     add(
-        "style_transfer",
-        json!({ "kind": "media", "description": "Redraw an image in another style", "output": "image",
-        "template": format!("{USER}{{image_tokens}}<|edit|>Style: {{style}}{ASSIST}<|image_start|>"),
-        "defaults": { "temperature": 0.9, "top_k": 200 } }),
-    );
-    add(
         "image_variation",
-        json!({ "kind": "media", "description": "A variation of an image", "output": "image",
-        "template": format!("{USER}{{image_tokens}}<|edit|>variation{ASSIST}<|image_start|>"),
+        json!({ "kind": "media", "description": "A variation of an image, optionally guided (style, mood…)", "output": "image",
+        "template": format!("{USER}{{image_tokens}}<|edit|>variation {{instruction?}}{ASSIST}<|image_start|>"),
         "defaults": { "temperature": 1.0, "top_k": 200 } }),
     );
     m
@@ -533,18 +485,15 @@ pub fn canonical(task: &str) -> &str {
         "classify" | "text_classification" => "classification",
         "function_calling" | "tool_call" | "tool_calls" => "chat",
         "structured_output" | "json" | "information_extraction" => "extraction",
-        "vqa" | "visual_question_answering" => "image_vision",
+        "vqa" | "visual_question_answering" | "ocr" => "image_vision",
         "caption" | "captioning" => "image_captioning",
         "token_classification" | "named_entity_recognition" => "ner",
         "anomaly_detection" | "log_likelihood" => "perplexity",
         "semantic_similarity" | "sts" => "similarity",
         "speech_translation_to_text" | "audio_translation" => "speech_translation",
-        "s2st" | "speech_to_speech_translation" => "speech_to_speech",
         "inpainting" => "image_inpainting",
-        "time_series_forecasting" | "forecast" => "forecasting",
+        "style_transfer" => "image_variation",
         "detection" => "object_detection",
-        "qa" => "question_answering",
-        "code" => "code_generation",
         other => other,
     }
 }

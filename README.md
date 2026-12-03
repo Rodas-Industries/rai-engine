@@ -20,9 +20,9 @@ It powers [rodasai](https://github.com/Rodas-Industries/rodasai).
 | Vision | `image_vision`, `video_vision`, `mesh_vision` (3D vision), `audio_understanding` |
 | Speech & audio | `transcription` (STT with segment/word timestamps), `tts`, `music_generation`, `audio_edit` |
 | Generation & editing | `image_generation`, `image_edit`, `video_generation`, `video_edit`, `mesh_generation` (3D), `mesh_edit`, `image_to_mesh` (image → 3D) |
-| Language | `translation`, `summarization`, `question_answering`, `code_generation`, `extraction` (JSON), `forecasting`, tools / function calling and JSON mode on every chat |
-| Classification & scoring | `classification`, `sentiment`, `ner`, `perplexity`, `similarity`, `image_classification`, `video_classification`, `audio_classification`, `mesh_classification` |
-| More media | `image_captioning`, `ocr`, `object_detection`, `video_captioning`, `audio_captioning`, `speech_translation`, `speech_to_speech`, `voice_conversion`, `image_inpainting`, `style_transfer`, `image_variation` |
+| Language | `translation`, `summarization`, `extraction` (JSON), tools / function calling and JSON mode on every chat |
+| Classification & scoring | `classification`, `ner`, `perplexity`, `similarity`, `image_classification`, `video_classification`, `audio_classification`, `mesh_classification` |
+| More media | `image_captioning`, `object_detection`, `video_captioning`, `audio_captioning`, `speech_translation`, `voice_conversion`, `image_inpainting`, `image_variation` |
 | **Custom** | `kind: "custom"` tasks with typed inputs (text, JSON, media, vectors, tokens) and many outputs (choices, vectors, scores, embeddings, text, media) — e.g. an agent that plays Minecraft — and **plugins**: your own code (Rust, Python, C#, Go, Node.js, Ruby, C) registered as a task |
 | Utilities | `tokenize`, `detokenize`, `logits`, `preprocess` |
 

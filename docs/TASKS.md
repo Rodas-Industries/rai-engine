@@ -45,21 +45,18 @@ cancel (`finish_reason: "cancelled"`).
 | `decision` | `prompt`, `options[]`, `normalize: mean\|sum`, `temperature` | `choice`, `index`, `confidence`, `ranking[]` |
 | `translation` | `text`, `target_language` | `text` |
 | `summarization` | `text`, `instructions?` | `text` |
-| `question_answering` | `question`, `context?` | `text` |
-| `code_generation` | `prompt`, `language?` | `text` |
 | `extraction` | `text`, `schema` (described in text) | `text`, `json`, `json_valid` (retries `json_retries` times) |
-| `forecasting` | `series` (numbers), `horizon` | `text`, `values[]` |
-| `classification` · `sentiment` | `text`, `labels[]` (zero-shot) or a head with labels, `multi_label?`, `threshold`, `top_k` | `label`, `confidence`, `labels[{label, score, logit}]`, `selected?`, `method: head\|zero_shot` |
+| `classification` | `text`, `labels[]` (zero-shot) or a head with labels, `multi_label?`, `threshold`, `top_k` | `label`, `confidence`, `labels[{label, score, logit}]`, `selected?`, `method: head\|zero_shot` |
 | `image_classification` · `video_classification` · `audio_classification` · `mesh_classification` | media + `labels[]` | same |
 | `ner` | `text` (needs `ner_head` with BIO labels) | `entities[{label, text, start, end, score}]`, `tokens[]` (byte offsets) |
 | `perplexity` | `text`, `context?` | `logprob`, `mean_logprob`, `perplexity`, `tokens` |
 | `similarity` | `a`, `b` or `source`, `targets[]` | `similarity` or `similarities[]`, `ranking[]` |
-| `image_captioning` · `ocr` · `video_captioning` · `audio_captioning` | media | `text` |
+| `image_captioning` · `video_captioning` · `audio_captioning` | media | `text` |
 | `object_detection` | `image` | `text`, `objects[{label, box: [x0,y0,x1,y1]}]` (0..1) |
 | `speech_translation` | `audio`, `target_language` | `text` |
-| `speech_to_speech` · `voice_conversion` | `audio`, `target_language?` / `voice` | `audio` |
+| `voice_conversion` | `audio`, `voice` | `audio` |
 | `image_inpainting` | `image`, `mask?` (image), `instruction` | `image` |
-| `style_transfer` · `image_variation` | `image`, `style` | `image` |
+| `image_variation` | `image`, `instruction?` | `image` |
 | `tokenize` / `detokenize` | `text`, `allow_special` / `ids` | `ids` / `text` |
 | `logits` | `ids` or `text`, `all`, `top` | `logits` or `top` |
 | `preprocess` | `modality`, `data`, `target: encoder\|codec` | features (base64 f32) or codec `codes` |
