@@ -1,0 +1,30 @@
+name: Bug report
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations: { required: true }
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction
+      description: Task name + request JSON, model preset or manifest (no private weights), commands.
+      render: shell
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: Version / commit
+    validations: { required: true }
+  - type: dropdown
+    id: device
+    attributes:
+      label: Device mode
+      options: [cpu, gpu, hybrid, auto]
+  - type: input
+    id: env
+    attributes:
+      label: OS, CPU, GPU / CUDA version, binding language

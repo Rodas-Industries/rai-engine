@@ -1,0 +1,133 @@
+# File formats
+
+All integers are little-endian.
+
+## `.rai` model container (version 1)
+
+```
+0   8 bytes   magic "RAIMODEL"
+8   u32       version (1)
+12  u32       reserved (0)
+16  u64       header length H
+24  H bytes   header: UTF-8 JSON
+              { "manifest": {...}, "tensors": { "<name>": { "dtype", "shape", "offset", "nbytes" } } }
+    padding   zeros up to a multiple of 64
+    data      tensors; `offset` is relative to the start of data and is a multiple of 64
+```
+
+| dtype | layout |
+|---|---|
+| `f32` | IEEE-754 binary32 |
+| `f16` | IEEE-754 binary16 |
+| `bf16` | bfloat16 |
+| `q8_0` | per row, blocks of 32 values: f16 scale `d` then 32 × i8 `q`; value = `d · q` (rows must be a multiple of 32 wide) |
+
+Writers write `<file>.rai.tmp` then rename. `rai convert` quantizes 2-D
+`*.weight` matrices (not norms, biases, codebooks or position tables).
+
+### Manifest
+
+```jsonc
+{
+  "format": "rai-model",
+  "name": "rodasai-small",
+  "description": "…", "version": "2026.12.03", "license": "…",
+  "tokenizer": { /* see below */ },
+  "components": {
+    "lm": { "kind": "transformer", "dim": 768, "n_layers": 12, "n_heads": 12, "n_kv_heads": 4,
+            "ffn_dim": 2048, "vocab_size": 34304, "max_seq_len": 4096,
+            "norm": "rmsnorm", "norm_eps": 1e-5, "activation": "swiglu", "positional": "rope",
+            "rope_theta": 10000.0, "causal": true, "tie_embeddings": true, "qkv_bias": false, "mlp_bias": false },
+    "vision": { "kind": "transformer", "dim": 384, "n_layers": 6, "n_heads": 4, "ffn_dim": 1536,
+                "max_seq_len": 64, "norm": "layernorm", "activation": "gelu", "positional": "learned",
+                "causal": false, "qkv_bias": true, "mlp_bias": true,
+                "input": { "modality": "image", "size": 256, "patch": 32, "channels": 3 }, "output_dim": 768 },
+    "audio_encoder": { "...": "...", "input": { "modality": "audio", "sample_rate": 16000, "n_mels": 80,
+                       "n_fft": 400, "hop": 160, "stack": 4, "max_seconds": 30.0 } },
+    "mesh_encoder": { "...": "...", "input": { "modality": "mesh", "grid": 32, "patch": 4 } },
+    "image_codec": { "kind": "vq_codec", "codebook_size": 8192, "code_dim": 64,
+                     "geometry": { "modality": "image", "size": 256, "patch": 32, "channels": 3 } },
+    "audio_codec": { "kind": "vq_codec", "codebook_size": 8192, "code_dim": 64,
+                     "geometry": { "modality": "audio", "sample_rate": 16000, "frame": 320 } },
+    "mesh_codec":  { "kind": "vq_codec", "codebook_size": 1024, "code_dim": 32,
+                     "geometry": { "modality": "mesh", "grid": 32, "patch": 4 } },
+    "embed_head":  { "kind": "head", "in_dim": 768, "out_dim": 512, "bias": true },
+    "rerank_head": { "kind": "head", "in_dim": 768, "out_dim": 1, "bias": true }
+  },
+  "tasks": { "chat": { "defaults": { "temperature": 0.7 } } },          // optional overrides / custom tasks
+  "chat_template": { "message": "<|im_start|>{role}\n{content}<|im_end|>\n",
+                     "generation_prefix": "<|im_start|>assistant\n", "stop": ["<|im_end|>"] },
+  "defaults": { "top_p": 0.9 },
+  "metadata": { "training_step": 120000 }
+}
+```
+
+### Tensor names
+
+`p` is the component name. Transformers:
+
+```
+p.tok_embeddings.weight [vocab, dim]                 language models
+p.input_proj.weight [dim, feature_dim], .bias        encoders
+p.pos_embed [max_seq_len, dim]                       positional = learned
+p.layers.{i}.attn_norm.weight (.bias for layernorm)
+p.layers.{i}.attn.{wq,wk,wv}.weight (.bias if qkv_bias)   [q_dim|kv_dim, dim]
+p.layers.{i}.attn.wo.weight [dim, q_dim]
+p.layers.{i}.ffn_norm.weight (.bias)
+p.layers.{i}.ffn.w1.weight [ffn, dim]   gate / first layer   (.bias if mlp_bias)
+p.layers.{i}.ffn.w3.weight [ffn, dim]   up (swiglu/geglu only)
+p.layers.{i}.ffn.w2.weight [dim, ffn]   down
+p.norm.weight (.bias)
+p.output.weight [vocab, dim]                         unless tie_embeddings
+p.output_proj.weight [output_dim, dim], .bias        encoders
+```
+
+Codecs: `p.codebook [K, D]`, `p.enc.weight [D, P]`, `p.enc.bias [D]`,
+`p.dec.weight [P, D]`, `p.dec.bias [P]` (P = patch width). Heads:
+`p.weight [out, in]`, `p.bias [out]`.
+
+Numerics: pre-norm blocks; RoPE "rotate half" (pairs `(j, j + hd/2)`,
+`inv_freq = θ^(-2j/hd)`); GELU tanh approximation; attention scale `1/√hd`.
+
+### Media preprocessing
+
+| Modality | Features |
+|---|---|
+| image | resize to `size×size` (triangle filter), values `x/127.5 − 1`, row-major patches, inside a patch `(py, px, channel)` |
+| video | frames as images (GIF / Y4M 4:2:0 / still image), `<|frame|>` between frames |
+| audio | mono, linear resample, log-mel (Hann window `n_fft`, FFT size next power of 2, HTK mel), `max(log10, max−8)`, `(x+4)/4`, `stack` frames concatenated |
+| mesh | OBJ / ASCII PLY / JSON points → centered unit cube → `grid³` occupancy (surfaces sampled), `patch³` blocks, x fastest |
+
+Use the `preprocess` task (or `rai_preprocess`) from training code so features
+are bit-identical.
+
+## Tokenizer JSON
+
+```json
+{ "type": "bpe-bytes", "version": 1,
+  "merges": [[104, 101], …],
+  "special_tokens": { "<|endoftext|>": 32000, "<|im_start|>": 32002, … },
+  "ranges": { "timestamp": { "start": 32024, "len": 1501, "step": 0.02 },
+              "image": { "start": 33525, "len": 8192 } } }
+```
+
+Ids `0..256` are bytes, `256 + i` is merge `i`, then specials, then ranges.
+
+## `.raic` token chunks (version 1)
+
+```
+0   4   magic "RAIC"
+4   u16 version (1)
+6   u8  token bytes (2 → u16 tokens when vocab ≤ 65,536, else 4 → u32)
+7   u8  flags (0)
+8   u64 n_tokens            (≤ 5,410,000)
+16  u64 n_docs
+24  u32 CRC-32/IEEE of the uncompressed payload
+28  u32 reserved
+32  …   one Zstd frame: doc_offsets[(n_docs + 1) × u64] then tokens
+```
+
+A dataset directory holds `chunk-000000.raic`, … and `manifest.json`
+(`total_tokens`, `chunks[] {file, n_tokens, n_docs, crc32, bytes}`). Writers
+append to an existing dataset, never put more than 5,410,000 tokens in a chunk,
+avoid splitting a document that fits in one chunk, and split longer ones.

@@ -1,0 +1,34 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+[*.{md,markdown}]
+trim_trailing_whitespace = false
+max_line_length = off
+
+[*.{yml,yaml,json,toml,js,ts,mjs,cjs,rb,gemspec}]
+indent_size = 2
+
+[{*.csproj,*.props,*.targets,*.slnx,*.xml}]
+indent_size = 2
+
+[*.go]
+indent_style = tab
+
+[{Makefile,*.mk}]
+indent_style = tab
+
+[*.{c,h,cu,cuh}]
+indent_size = 2
+
+[*.{sh,bash}]
+indent_size = 2
+
+[*.{cmd,bat,ps1}]
+end_of_line = crlf

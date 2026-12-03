@@ -1,0 +1,50 @@
+[workspace]
+resolver = "3"
+members = ["crates/rai", "crates/rai-cuda-sys", "crates/rai-ffi", "crates/rai-cli"]
+default-members = ["crates/rai", "crates/rai-ffi", "crates/rai-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+authors = ["Rodas Industries"]
+repository = "https://github.com/Rodas-Industries/rai-engine"
+homepage = "https://github.com/Rodas-Industries/rai-engine"
+keywords = ["ai", "inference", "transformer", "multimodal", "llm"]
+categories = ["science", "multimedia"]
+
+[workspace.dependencies]
+rai = { path = "crates/rai", version = "0.1.0" }
+rai-cuda-sys = { path = "crates/rai-cuda-sys", version = "0.1.0" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+rayon = "1.12"
+memmap2 = "0.9"
+bytemuck = "1.25"
+half = { version = "2.7", features = ["bytemuck"] }
+zstd = { version = "0.13", features = ["zstdmt"] }
+crc32fast = "1.5"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
+hound = "3.5"
+clap = { version = "4.6", features = ["derive"] }
+cc = "1.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+# Profile used by `scripts/build.sh --native`: same as release but meant to be
+# combined with RUSTFLAGS="-C target-cpu=native" for local, non-portable builds.
+[profile.native]
+inherits = "release"

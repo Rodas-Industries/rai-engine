@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rai-engine"
+version = "0.1.0"
+description = "Python bindings for rai-engine (multimodal transformer inference engine)"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+authors = [{ name = "Rodas Industries" }]
+classifiers = ["Programming Language :: Python :: 3", "Programming Language :: Rust", "Topic :: Scientific/Engineering :: Artificial Intelligence"]
+
+[project.urls]
+Repository = "https://github.com/Rodas-Industries/rai-engine"
+
+[tool.setuptools]
+packages = ["rai_engine"]
+
+[tool.setuptools.package-data]
+rai_engine = ["*.so", "*.dylib", "*.dll"]

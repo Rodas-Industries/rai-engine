@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup>
+    <!-- The repository uses SHA-256 git objects, which SourceLink cannot parse yet. -->
+    <EnableSourceLink>false</EnableSourceLink>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+</Project>

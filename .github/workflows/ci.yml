@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: rai.h covers the ABI
+        run: |
+          for f in $(grep -ho 'pub unsafe extern "C" fn [a-z_0-9]*\|pub extern "C" fn [a-z_0-9]*' crates/rai-ffi/src/lib.rs | awk '{print $NF}'); do
+            grep -q "\b$f(" crates/rai-ffi/include/rai.h || { echo "::error::rai.h is missing $f"; exit 1; }
+          done
+
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+      - run: cargo build --release -p rai-ffi -p rai-cli
+      - name: CLI smoke test
+        shell: bash
+        run: |
+          rai=target/release/rai
+          $rai init --preset tiny-omni --out target/tiny.rai
+          $rai run --model target/tiny.rai --device cpu --task chat \
+            --request '{"messages":[{"role":"user","content":"hi"}],"max_tokens":4,"seed":1}'
+          $rai convert target/tiny.rai target/tiny-q8.rai --dtype q8_0
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.85
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --workspace

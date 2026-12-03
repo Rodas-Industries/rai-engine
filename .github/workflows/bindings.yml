@@ -1,0 +1,62 @@
+name: Bindings
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  bindings:
+    runs-on: ubuntu-latest
+    env:
+      RAI_ENGINE_LIB: ${{ github.workspace }}/target/release/librai_engine.so
+      LD_LIBRARY_PATH: ${{ github.workspace }}/target/release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p rai-ffi -p rai-cli
+
+      - name: C example
+        run: |
+          cc examples/c/hello.c -Icrates/rai-ffi/include -Ltarget/release -lrai_engine -o target/hello
+          target/release/rai init --preset tiny-text --out target/t.rai
+          target/hello target/t.rai
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Python
+        run: pip install pytest && python -m pytest -q bindings/python/tests
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: C#
+        run: dotnet test bindings/csharp/RaiEngine.Tests
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - name: Go
+        working-directory: bindings/go
+        run: go test ./...
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Node.js
+        working-directory: bindings/node
+        run: npm install --no-audit --no-fund && npm test
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+      - name: Ruby
+        working-directory: bindings/ruby
+        run: gem install ffi minitest --no-document && ruby -Ilib test/test_engine.rb

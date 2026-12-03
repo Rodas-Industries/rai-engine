@@ -1,0 +1,18 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule: { interval: weekly }
+    groups: { rust: { patterns: ["*"] } }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+  - package-ecosystem: npm
+    directory: /bindings/node
+    schedule: { interval: monthly }
+  - package-ecosystem: nuget
+    directory: /bindings/csharp
+    schedule: { interval: monthly }
+  - package-ecosystem: gomod
+    directory: /bindings/go
+    schedule: { interval: monthly }

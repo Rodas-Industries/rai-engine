@@ -1,0 +1,20 @@
+name: Feature request
+description: A new task, modality, backend, binding or improvement
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem to solve
+    validations: { required: true }
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: Can it be a task spec (data) rather than code? Does it change a file format or the C ABI?
+  - type: checkboxes
+    id: contrib
+    attributes:
+      label: Contribution
+      options:
+        - label: I would like to implement this

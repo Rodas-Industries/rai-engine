@@ -1,0 +1,69 @@
+# Rust
+/target/
+**/*.rs.bk
+*.pdb
+
+# Models, datasets and generated artifacts (never commit weights or data)
+*.rai
+*.rai.tmp
+*.raic
+*.raic.tmp
+/models/
+/datasets/
+/out/
+/dist/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+build/
+
+# Node
+node_modules/
+bindings/node/prebuilds/
+
+# .NET
+bin/
+obj/
+*.user
+*.nupkg
+TestResults/
+bindings/csharp/RaiEngine/runtimes/
+
+# Go
+bindings/go/*.test
+
+# Ruby
+bindings/ruby/Gemfile.lock
+*.gem
+
+# Native build outputs
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+*.lib
+*.exp
+
+# Editors / OS
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+.DS_Store
+Thumbs.db
+
+# Local env / secrets
+.env
+.env.*
+!.env.example
+
+# Agent local state
+.claude/settings.local.json

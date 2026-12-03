@@ -1,0 +1,20 @@
+[package]
+name = "rai-cuda-sys"
+description = "CUDA kernels and cuBLAS glue for rai-engine (raw FFI)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+links = "rai_cuda"
+build = "build.rs"
+
+[features]
+default = []
+# Compile and link the CUDA kernels. Without it the crate is empty, so the
+# workspace builds on machines without the CUDA toolkit.
+link = []
+
+[build-dependencies]
+cc.workspace = true

@@ -1,0 +1,21 @@
+[package]
+name = "rai-ffi"
+description = "Stable C ABI for rai-engine, used by every language binding"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+name = "rai_engine"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+default = []
+cuda = ["rai/cuda"]
+
+[dependencies]
+rai.workspace = true
+serde_json.workspace = true

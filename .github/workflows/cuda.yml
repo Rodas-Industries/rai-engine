@@ -1,0 +1,46 @@
+name: CUDA
+
+# Hosted runners have no NVIDIA GPU: this builds the CUDA backend (kernels,
+# cuBLAS linking, clippy) inside the CUDA toolkit image. GPU parity tests run
+# on a self-hosted runner labelled `gpu` when one is registered.
+on:
+  push:
+    branches: [main, develop]
+    paths: ["crates/**", "Cargo.*", ".github/workflows/cuda.yml"]
+  pull_request:
+    paths: ["crates/**", "Cargo.*", ".github/workflows/cuda.yml"]
+  workflow_dispatch:
+    inputs:
+      gpu_tests:
+        description: Run parity tests on the self-hosted `gpu` runner
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: nvidia/cuda:12.6.3-devel-ubuntu24.04
+    env:
+      RAI_CUDA_ARCH: sm_86
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends curl ca-certificates build-essential pkg-config
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal -c clippy
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy -p rai --features cuda --all-targets -- -D warnings
+      - run: cargo build --release -p rai-ffi -p rai-cli --features cuda
+
+  gpu-tests:
+    if: github.event_name == 'workflow_dispatch' && inputs.gpu_tests
+    runs-on: [self-hosted, gpu]
+    env:
+      RAI_CUDA_ARCH: native
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test -p rai --features cuda --test cuda -- --nocapture
