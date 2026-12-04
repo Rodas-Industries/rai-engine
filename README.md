@@ -9,7 +9,7 @@ It powers [rodasai](https://github.com/Rodas-Industries/rodasai).
 - **CPU, GPU or both**: vectorized multi-threaded CPU kernels, CUDA + cuBLAS (f16 tensor cores), and a *hybrid* mode that splits layers between GPU and CPU.
 - **Multimodal, configurable**: one any-to-any backbone *or* one model per task, chosen by the model manifest. Image, video, audio and 3D go in through encoders and come out through VQ codecs.
 - **Tasks are data**: 50+ built-in tasks are declarative specs; override any field or add new tasks from a model manifest or the engine config, without code.
-- **Formats**: `.rai` model container (mmap, zero copy, f32/f16/bf16/q8_0) and `.raic` Zstd token chunks (≤ 5,410,000 tokens each).
+- **Formats**: `.rai` model container (mmap, zero copy, f32/f16/bf16/q8_0/q4_k) and `.raic` Zstd token chunks (≤ 5,410,000 tokens each).
 - **Bindings**: Rust, C/C++, Python, C#/.NET, Go, Node.js, Ruby.
 
 ## Tasks

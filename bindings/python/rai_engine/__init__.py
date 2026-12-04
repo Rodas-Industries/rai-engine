@@ -381,7 +381,7 @@ def convert(
     compress: bool = False,
     level: int = 19,
 ) -> dict:
-    """Re-encode a model. `optimize`: large matrices in q8_0, small ones in f16 (faster, nearly the
+    """Re-encode a model (`dtype`: q4_k, q8_0, f16, bf16, f32). `optimize`: large matrices in q8_0, small ones in f16 (faster, nearly the
     same outputs; `dtype` is then ignored). `compress` (or a `.m.rai` destination): write a
     Zstd-compressed `.m.rai` ("Minimalized Compiled RAI Model") that `Engine.load_model` reads."""
     opts = {"dtype": dtype, "optimize": optimize, "compress": compress, "level": level}

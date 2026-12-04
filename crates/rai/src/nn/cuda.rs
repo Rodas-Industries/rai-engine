@@ -4,7 +4,7 @@
 
 use super::config::{Activation, NormKind, Positional, TransformerConfig};
 use super::transformer::{ForwardOut, Linear, Logits, Norm, Transformer};
-use crate::tensor::{Mat, Tensor};
+use crate::tensor::{DType, Mat, Tensor};
 use crate::{Error, Result};
 use half::f16;
 use rai_cuda_sys as sys;
@@ -91,7 +91,7 @@ impl DevBuf {
         Ok(DevBuf { ptr, bytes })
     }
 
-    fn upload_bytes(bytes: &[u8]) -> Result<Self> {
+    pub fn upload_bytes(bytes: &[u8]) -> Result<Self> {
         let b = Self::alloc(bytes.len())?;
         // SAFETY: `b` holds at least `bytes.len()` bytes.
         check(unsafe { sys::rai_cuda_htod(b.ptr, bytes.as_ptr().cast(), bytes.len()) })?;
@@ -166,10 +166,20 @@ impl DevNorm {
 
 struct DevLinear {
     w: DevBuf,
+    /// 0 = f16, 1 = q8_0, 2 = q4_k (kept quantized on the device).
+    wtype: i32,
     b: Option<DevBuf>,
     in_dim: usize,
     out_dim: usize,
 }
+
+/// Device bytes of a weight matrix: quantized ones as stored, the others as f16.
+fn device_bytes(t: &Tensor) -> usize {
+    if t.dtype.is_quantized() { t.bytes().len() } else { t.numel() * 2 }
+}
+
+/// f16 values of the scratch prompts decode quantized weight rows into (cuBLAS input).
+const DEQUANT_SCRATCH: usize = 8 << 20;
 
 impl DevLinear {
     fn new(l: &Linear) -> Result<Self> {
@@ -177,15 +187,34 @@ impl DevLinear {
     }
 
     fn from_parts(w: &Tensor, b: Option<&[f32]>) -> Result<Self> {
-        Ok(DevLinear {
-            w: DevBuf::weight_f16(w)?,
-            b: b.map(DevBuf::from_f32).transpose()?,
-            in_dim: w.cols(),
-            out_dim: w.rows(),
-        })
+        let (buf, wtype) = match w.dtype {
+            DType::Q8_0 => (DevBuf::upload_bytes(w.bytes())?, 1),
+            DType::Q4K => (DevBuf::upload_bytes(w.bytes())?, 2),
+            _ => (DevBuf::weight_f16(w)?, 0),
+        };
+        Ok(DevLinear { w: buf, wtype, b: b.map(DevBuf::from_f32).transpose()?, in_dim: w.cols(), out_dim: w.rows() })
     }
 
-    fn run(&self, dev: i32, out: *mut f32, x: *const f32, xh: &DevBuf, rows: usize) -> Result<()> {
+    fn run(&self, dev: i32, out: *mut f32, x: *const f32, xh: &DevBuf, wh: &DevBuf, rows: usize) -> Result<()> {
+        if self.wtype != 0 {
+            // SAFETY: as below; `wh` holds `wh.bytes / 2` halves.
+            return check(unsafe {
+                sys::rai_cuda_linear_q(
+                    dev,
+                    out,
+                    x,
+                    xh.ptr,
+                    self.w.ptr,
+                    self.wtype,
+                    wh.ptr,
+                    wh.bytes / 2,
+                    self.b.as_ref().map_or(std::ptr::null(), |b| b.f32()),
+                    rows as i32,
+                    self.in_dim as i32,
+                    self.out_dim as i32,
+                )
+            });
+        }
         // SAFETY: `xh` has room for rows*in_dim halves; out for rows*out_dim floats.
         check(unsafe {
             sys::rai_cuda_linear(
@@ -224,7 +253,7 @@ pub struct CudaKv {
 #[derive(Default)]
 struct Scratch {
     rows: usize,
-    bufs: Vec<DevBuf>, // x, a, q, k, v, att, o, h1, h3, logits, xh
+    bufs: Vec<DevBuf>, // x, a, q, k, v, att, o, h1, h3, logits, xh, wh
 }
 
 pub struct CudaStack {
@@ -236,10 +265,10 @@ pub struct CudaStack {
     scratch: Mutex<Scratch>,
 }
 
-fn layer_bytes(cfg: &TransformerConfig) -> usize {
-    let d = cfg.dim;
-    let ffn_mats = if cfg.activation.gated() { 3 } else { 2 };
-    2 * (d * cfg.q_dim() * 2 + d * cfg.kv_dim() * 2 + d * cfg.ffn_dim * ffn_mats)
+/// Device bytes of one layer's weight matrices.
+fn layer_bytes(b: &super::transformer::Block) -> usize {
+    [&b.wq, &b.wk, &b.wv, &b.wo, &b.w1, &b.w2].iter().map(|l| device_bytes(&l.w)).sum::<usize>()
+        + b.w3.as_ref().map_or(0, |l| device_bytes(&l.w))
 }
 
 impl CudaStack {
@@ -279,6 +308,7 @@ impl CudaStack {
             rows * c.ffn_dim * 4,
             if self.head.is_some() { rows * self.vocab * 4 } else { 4 },
             rows * max_in * 2,
+            DEQUANT_SCRATCH.max(max_in) * 2,
         ];
         s.bufs.clear();
         for b in sizes {
@@ -298,8 +328,8 @@ impl CudaStack {
         check(unsafe { sys::rai_cuda_set_device(dev) })?;
         self.ensure_scratch(&mut s, n)?;
         let b = &s.bufs;
-        let (bx, ba, bq, bk, bv, batt, bo, bh1, bh3, blog, bxh) =
-            (&b[0], &b[1], &b[2], &b[3], &b[4], &b[5], &b[6], &b[7], &b[8], &b[9], &b[10]);
+        let (bx, ba, bq, _bk, _bv, batt, bo, bh1, bh3, blog, bxh, bwh) =
+            (&b[0], &b[1], &b[2], &b[3], &b[4], &b[5], &b[6], &b[7], &b[8], &b[9], &b[10], &b[11]);
         // SAFETY: bx holds at least n*d floats.
         check(unsafe { sys::rai_cuda_htod(bx.ptr, x.data.as_ptr().cast(), n * d * 4) })?;
         let act_kind = match c.activation {
@@ -311,18 +341,18 @@ impl CudaStack {
         };
         for (i, blk) in self.blocks.iter().enumerate() {
             blk.attn_norm.run(ba.f32(), bx.f32(), n, d)?;
-            blk.wq.run(dev, bq.f32(), ba.f32(), bxh, n)?;
-            blk.wk.run(dev, bk.f32(), ba.f32(), bxh, n)?;
-            blk.wv.run(dev, bv.f32(), ba.f32(), bxh, n)?;
-            // SAFETY: all pointers come from live allocations sized for n rows;
-            // the cache holds `capacity >= pos0 + n` rows (checked by the caller).
+            // K and V go straight into their cache rows (no copy).
+            // SAFETY: the cache holds `capacity >= pos0 + n` rows (checked by the caller).
+            let (kslot, vslot) = unsafe { (kv.k[i].f32().add(pos0 * kvd), kv.v[i].f32().add(pos0 * kvd)) };
+            blk.wq.run(dev, bq.f32(), ba.f32(), bxh, bwh, n)?;
+            blk.wk.run(dev, kslot, ba.f32(), bxh, bwh, n)?;
+            blk.wv.run(dev, vslot, ba.f32(), bxh, bwh, n)?;
+            // SAFETY: all pointers come from live allocations sized for n rows.
             unsafe {
                 if c.positional == Positional::Rope {
                     check(sys::rai_cuda_rope(bq.f32(), n as i32, nh as i32, hd as i32, pos0 as i32, c.rope_theta))?;
-                    check(sys::rai_cuda_rope(bk.f32(), n as i32, nkv as i32, hd as i32, pos0 as i32, c.rope_theta))?;
+                    check(sys::rai_cuda_rope(kslot, n as i32, nkv as i32, hd as i32, pos0 as i32, c.rope_theta))?;
                 }
-                check(sys::rai_cuda_dtod(kv.k[i].f32().add(pos0 * kvd).cast(), bk.ptr, n * kvd * 4))?;
-                check(sys::rai_cuda_dtod(kv.v[i].f32().add(pos0 * kvd).cast(), bv.ptr, n * kvd * 4))?;
                 check(sys::rai_cuda_attention(
                     batt.f32(),
                     bq.f32(),
@@ -337,21 +367,21 @@ impl CudaStack {
                     c.causal as i32,
                 ))?;
             }
-            blk.wo.run(dev, bo.f32(), batt.f32(), bxh, n)?;
+            blk.wo.run(dev, bo.f32(), batt.f32(), bxh, bwh, n)?;
             // SAFETY: n*d floats in both.
             check(unsafe { sys::rai_cuda_add(bx.f32(), bo.f32(), n * d) })?;
             blk.ffn_norm.run(ba.f32(), bx.f32(), n, d)?;
-            blk.w1.run(dev, bh1.f32(), ba.f32(), bxh, n)?;
+            blk.w1.run(dev, bh1.f32(), ba.f32(), bxh, bwh, n)?;
             let up = match &blk.w3 {
                 Some(w3) => {
-                    w3.run(dev, bh3.f32(), ba.f32(), bxh, n)?;
+                    w3.run(dev, bh3.f32(), ba.f32(), bxh, bwh, n)?;
                     bh3.f32() as *const f32
                 }
                 None => std::ptr::null(),
             };
             // SAFETY: n*ffn floats.
             check(unsafe { sys::rai_cuda_act(bh1.f32(), up, n * c.ffn_dim, act_kind) })?;
-            blk.w2.run(dev, bo.f32(), bh1.f32(), bxh, n)?;
+            blk.w2.run(dev, bo.f32(), bh1.f32(), bxh, bwh, n)?;
             // SAFETY: n*d floats.
             check(unsafe { sys::rai_cuda_add(bx.f32(), bo.f32(), n * d) })?;
         }
@@ -362,11 +392,11 @@ impl CudaStack {
                 Logits::None => None,
                 Logits::Last => {
                     // SAFETY: row n-1 is inside `ba`.
-                    out.run(dev, blog.f32(), unsafe { ba.f32().add((n - 1) * d) }, bxh, 1)?;
+                    out.run(dev, blog.f32(), unsafe { ba.f32().add((n - 1) * d) }, bxh, bwh, 1)?;
                     Some(Mat::from_vec(1, self.vocab, blog.download_f32(0, self.vocab)?))
                 }
                 Logits::All => {
-                    out.run(dev, blog.f32(), ba.f32(), bxh, n)?;
+                    out.run(dev, blog.f32(), ba.f32(), bxh, bwh, n)?;
                     Some(Mat::from_vec(n, self.vocab, blog.download_f32(0, n * self.vocab)?))
                 }
             };
@@ -385,8 +415,12 @@ impl Transformer {
         // SAFETY: only selects the device / creates the cuBLAS handle.
         check(unsafe { sys::rai_cuda_set_device(dev) })?;
         let total = self.cfg.n_layers;
-        let per_layer = layer_bytes(&self.cfg).max(1);
-        let head_bytes = self.cfg.vocab_size * self.cfg.dim * 2;
+        let per_layer = self.blocks.iter().map(layer_bytes).max().unwrap_or(0).max(1);
+        let head_bytes = match (&self.output, &self.tok_embeddings) {
+            (Some(o), _) => device_bytes(&o.w),
+            (None, Some(e)) => device_bytes(e),
+            _ => 0,
+        };
         let budget = (free_memory(dev)? as f64 * memory_fraction.clamp(0.05, 1.0) as f64) as usize;
         let fit = budget.saturating_sub(head_bytes + (64 << 20)) / per_layer;
         let k = match layers {

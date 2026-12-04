@@ -52,7 +52,7 @@ enum Cmd {
     },
     /// Print the manifest and tensor index of a model file.
     Inspect { model: PathBuf },
-    /// Re-encode a model (q8_0, f16, bf16, f32).
+    /// Re-encode a model (q4_k, q8_0, f16, bf16, f32).
     Convert {
         input: PathBuf,
         output: PathBuf,
@@ -265,15 +265,20 @@ fn real_main(cli: Cli) -> rai::Result<()> {
             let m = e.model("main")?;
             let lm = m.transformer("lm")?;
             let ids: Vec<u32> = (0..prompt_tokens).map(|i| 32 + (i as u32 * 7) % 90).collect();
-            let mut cache = lm.new_cache(prompt_tokens + gen_tokens)?;
-            let t0 = std::time::Instant::now();
-            lm.forward(lm.embed(&ids)?, &mut cache, rai::nn::Logits::Last)?;
-            let pp = t0.elapsed().as_secs_f64();
-            let t1 = std::time::Instant::now();
-            for i in 0..gen_tokens {
-                lm.forward(lm.embed(&[65 + (i as u32 % 26)])?, &mut cache, rai::nn::Logits::Last)?;
-            }
-            let tg = t1.elapsed().as_secs_f64();
+            // On the engine's pool (honours --threads), after a short warm-up run.
+            let (pp, tg) = e.install(|| -> rai::Result<(f64, f64)> {
+                let mut warm = lm.new_cache(8)?;
+                lm.forward(lm.embed(&ids[..ids.len().min(4)])?, &mut warm, rai::nn::Logits::Last)?;
+                let mut cache = lm.new_cache(prompt_tokens + gen_tokens)?;
+                let t0 = std::time::Instant::now();
+                lm.forward(lm.embed(&ids)?, &mut cache, rai::nn::Logits::Last)?;
+                let pp = t0.elapsed().as_secs_f64();
+                let t1 = std::time::Instant::now();
+                for i in 0..gen_tokens {
+                    lm.forward(lm.embed(&[65 + (i as u32 % 26)])?, &mut cache, rai::nn::Logits::Last)?;
+                }
+                Ok((pp, t1.elapsed().as_secs_f64()))
+            })?;
             pretty(&json!({ "prompt_tokens": prompt_tokens, "prompt_tok_per_s": prompt_tokens as f64 / pp,
                 "gen_tokens": gen_tokens, "gen_tok_per_s": gen_tokens as f64 / tg, "placement": m.placement }));
         }

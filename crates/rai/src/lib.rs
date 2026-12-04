@@ -19,6 +19,7 @@ pub mod modality;
 pub mod model;
 pub mod nn;
 pub mod ops;
+pub mod quant;
 pub mod rng;
 pub mod sampling;
 pub mod simd;

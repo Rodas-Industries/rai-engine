@@ -302,14 +302,11 @@ impl Transformer {
         match cfg.activation {
             Activation::SwiGlu | Activation::GeGlu => {
                 let up = b.w3.as_ref().expect("gated ffn has w3").forward(&m);
-                let f: fn(f32) -> f32 = if cfg.activation == Activation::SwiGlu { ops::silu } else { ops::gelu };
-                for (g, u) in h.data.iter_mut().zip(&up.data) {
-                    *g = f(*g) * u;
-                }
+                ops::gated(&mut h.data, &up.data, cfg.activation == Activation::SwiGlu);
             }
-            Activation::Gelu => h.data.iter_mut().for_each(|v| *v = ops::gelu(*v)),
-            Activation::Silu => h.data.iter_mut().for_each(|v| *v = ops::silu(*v)),
-            Activation::Relu => h.data.iter_mut().for_each(|v| *v = v.max(0.0)),
+            Activation::Gelu => ops::map_inplace(&mut h.data, ops::gelu),
+            Activation::Silu => ops::map_inplace(&mut h.data, ops::silu),
+            Activation::Relu => ops::map_inplace(&mut h.data, |v| v.max(0.0)),
         }
         let d = b.w2.forward(&h);
         ops::add_inplace(x, &d);

@@ -2,6 +2,7 @@
 //! no `target-cpu=native` needed), portable scalar code elsewhere. Weight rows are read straight
 //! from their storage bytes (f16, bf16, q8_0), so no row is decoded into a buffer first.
 
+use crate::quant::{Q4K_BLOCK_BYTES, XBlock, XBlockK};
 use crate::tensor::{Q8_BLOCK, Q8_BLOCK_BYTES};
 use half::{bf16, f16};
 
@@ -66,6 +67,12 @@ fn dot_q8_scalar(w: &[u8], x: &[f32]) -> f32 {
         s += d * b;
     }
     s
+}
+
+fn silu_mul_scalar(g: &mut [f32], u: &[f32]) {
+    for (g, u) in g.iter_mut().zip(u) {
+        *g = *g / (1.0 + (-*g).exp()) * u;
+    }
 }
 
 fn decode_f16_scalar(w: &[u8], out: &mut [f32]) {
@@ -230,6 +237,152 @@ mod avx2 {
             out
         }
     }
+
+    #[inline]
+    #[target_feature(enable = "avx2,fma,f16c")]
+    unsafe fn f16_at(p: *const u8) -> f32 {
+        // SAFETY: the caller points at two readable bytes.
+        unsafe { f16::from_bits(u16::from_le_bytes([*p, *p.add(1)])).to_f32() }
+    }
+
+    /// Sum of 32 products of unsigned `u` (0..=127) and signed `s` bytes, as 8 i32 lanes.
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    unsafe fn dot_u8_i8(u: __m256i, s: __m256i) -> __m256i {
+        _mm256_madd_epi16(_mm256_maddubs_epi16(u, s), _mm256_set1_epi16(1))
+    }
+
+    /// e^x for 8 floats (Cephes-style: 2^n · polynomial on [-ln2/2, ln2/2], ~1 ulp on float range).
+    #[inline]
+    #[target_feature(enable = "avx2,fma")]
+    unsafe fn exp8(x: __m256) -> __m256 {
+        let x = _mm256_min_ps(_mm256_max_ps(x, _mm256_set1_ps(-87.3)), _mm256_set1_ps(88.3));
+        let n = _mm256_round_ps(_mm256_mul_ps(x, _mm256_set1_ps(std::f32::consts::LOG2_E)), 0);
+        let r = _mm256_fnmadd_ps(n, _mm256_set1_ps(0.693_359_4), x);
+        let r = _mm256_fnmadd_ps(n, _mm256_set1_ps(-2.121_944_4e-4), r);
+        let mut p = _mm256_set1_ps(1.987_569_1e-4);
+        for c in [1.398_199_9e-3, 8.333_452e-3, 4.166_579_6e-2, 1.666_666_5e-1, 0.5] {
+            p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(c));
+        }
+        let p = _mm256_fmadd_ps(_mm256_mul_ps(p, r), r, _mm256_add_ps(r, _mm256_set1_ps(1.0)));
+        let e = _mm256_slli_epi32(_mm256_add_epi32(_mm256_cvtps_epi32(n), _mm256_set1_epi32(127)), 23);
+        _mm256_mul_ps(p, _mm256_castsi256_ps(e))
+    }
+
+    /// `g = silu(g) * u`.
+    #[target_feature(enable = "avx2,fma")]
+    pub unsafe fn silu_mul(g: &mut [f32], u: &[f32]) {
+        let n = g.len().min(u.len());
+        let mut i = 0;
+        // SAFETY: 8 floats of g and u from i, i + 8 <= n.
+        unsafe {
+            while i + 8 <= n {
+                let x = _mm256_loadu_ps(g.as_ptr().add(i));
+                let e = exp8(_mm256_sub_ps(_mm256_setzero_ps(), x));
+                let s = _mm256_div_ps(x, _mm256_add_ps(_mm256_set1_ps(1.0), e));
+                _mm256_storeu_ps(g.as_mut_ptr().add(i), _mm256_mul_ps(s, _mm256_loadu_ps(u.as_ptr().add(i))));
+                i += 8;
+            }
+        }
+        silu_mul_scalar(&mut g[i..n], &u[i..n]);
+    }
+
+    /// q8_0 row · int8 activations for `K` activation rows (the row is unpacked once for all).
+    #[target_feature(enable = "avx2,fma,f16c")]
+    pub unsafe fn dot_q8_0_x<const K: usize>(w: &[u8], x: [&[XBlock]; K]) -> [f32; K] {
+        let blocks = x.iter().fold(w.len() / Q8_BLOCK_BYTES, |m, r| m.min(r.len()));
+        let mut acc = [_mm256_setzero_ps(); K];
+        // SAFETY: block b covers w[34b..34b+34] and x[k][b], all in bounds; XBlock is repr(C) with qs at 8.
+        unsafe {
+            for b in 0..blocks {
+                let blk = w.as_ptr().add(b * Q8_BLOCK_BYTES);
+                let wd = f16_at(blk);
+                let q = _mm256_loadu_si256(blk.add(2) as *const __m256i);
+                let aq = _mm256_sign_epi8(q, q);
+                for k in 0..K {
+                    let xb = x[k].as_ptr().add(b);
+                    let xq = _mm256_loadu_si256((xb as *const u8).add(8) as *const __m256i);
+                    let p = dot_u8_i8(aq, _mm256_sign_epi8(xq, q));
+                    acc[k] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(p), _mm256_set1_ps(wd * (*xb).d), acc[k]);
+                }
+            }
+            let mut out = [0f32; K];
+            for k in 0..K {
+                out[k] = hsum(acc[k]);
+            }
+            out
+        }
+    }
+
+    /// q4_k row · int8 activations (256-blocks) for `K` rows: nibbles and scales unpacked once for
+    /// all, sub-block sums kept in integers, one float conversion per super-block (llama.cpp's
+    /// `ggml_vec_dot_q4_K_q8_K` scheme).
+    #[target_feature(enable = "avx2,fma,f16c")]
+    pub unsafe fn dot_q4k_xk<const K: usize>(w: &[u8], x: [&[XBlockK]; K]) -> [f32; K] {
+        const M1: u32 = 0x3f3f_3f3f;
+        const M2: u32 = 0x0f0f_0f0f;
+        const M3: u32 = 0x0303_0303;
+        let supers = x.iter().fold(w.len() / Q4K_BLOCK_BYTES, |m, r| m.min(r.len()));
+        let mut acc = [_mm256_setzero_ps(); K];
+        let mut acc_m = [_mm_setzero_ps(); K];
+        let m4 = _mm256_set1_epi8(0x0F);
+        // Byte shuffles broadcasting the 16-bit scale of sub-block i.
+        let shuf: [__m256i; 8] = std::array::from_fn(|i| _mm256_set1_epi16((((2 * i + 1) << 8) | (2 * i)) as i16));
+        // SAFETY: super-block b covers w[144b..144b+144] and x[k][b], all in bounds; XBlockK is repr(C).
+        unsafe {
+            for b in 0..supers {
+                let blk = w.as_ptr().add(b * Q4K_BLOCK_BYTES);
+                let (d, dmin) = (f16_at(blk), f16_at(blk.add(2)));
+                let mut u = [0u32; 4];
+                std::ptr::copy_nonoverlapping(blk.add(4), u.as_mut_ptr() as *mut u8, 12);
+                u[3] = ((u[2] >> 4) & M2) | (((u[1] >> 6) & M3) << 4);
+                let aux = u[1] & M1;
+                u[1] = (u[2] & M2) | (((u[0] >> 6) & M3) << 4);
+                u[2] = aux;
+                u[0] &= M1;
+                // 8 scales then 8 mins, as 16-bit lanes.
+                let sm = _mm256_cvtepu8_epi16(_mm_loadu_si128(u.as_ptr() as *const __m128i));
+                let sc = _mm256_extracti128_si256(sm, 0);
+                let scales = _mm256_set_m128i(sc, sc);
+                let mins = _mm256_extracti128_si256(sm, 1);
+                let mut q4l = [_mm256_setzero_si256(); 4];
+                let mut q4h = [_mm256_setzero_si256(); 4];
+                let mut scl = [_mm256_setzero_si256(); 8];
+                for g in 0..4 {
+                    let q = _mm256_loadu_si256(blk.add(16 + 32 * g) as *const __m256i);
+                    q4l[g] = _mm256_and_si256(q, m4);
+                    q4h[g] = _mm256_and_si256(_mm256_srli_epi16(q, 4), m4);
+                    scl[2 * g] = _mm256_shuffle_epi8(scales, shuf[2 * g]);
+                    scl[2 * g + 1] = _mm256_shuffle_epi8(scales, shuf[2 * g + 1]);
+                }
+                for k in 0..K {
+                    let xb = &*x[k].as_ptr().add(b);
+                    let bs = _mm256_loadu_si256(xb.bsums.as_ptr() as *const __m256i);
+                    let s8 = _mm_hadd_epi16(_mm256_extracti128_si256(bs, 0), _mm256_extracti128_si256(bs, 1));
+                    let pm = _mm_cvtepi32_ps(_mm_madd_epi16(mins, s8));
+                    acc_m[k] = _mm_fmadd_ps(_mm_set1_ps(-xb.d * dmin), pm, acc_m[k]);
+                    let q8 = xb.qs.as_ptr() as *const __m256i;
+                    let mut sumi = _mm256_setzero_si256();
+                    for g in 0..4 {
+                        let pl = _mm256_maddubs_epi16(q4l[g], _mm256_loadu_si256(q8.add(2 * g)));
+                        let ph = _mm256_maddubs_epi16(q4h[g], _mm256_loadu_si256(q8.add(2 * g + 1)));
+                        let pl = _mm256_madd_epi16(scl[2 * g], pl);
+                        let ph = _mm256_madd_epi16(scl[2 * g + 1], ph);
+                        sumi = _mm256_add_epi32(sumi, _mm256_add_epi32(pl, ph));
+                    }
+                    acc[k] = _mm256_fmadd_ps(_mm256_set1_ps(xb.d * d), _mm256_cvtepi32_ps(sumi), acc[k]);
+                }
+            }
+            let mut out = [0f32; K];
+            for k in 0..K {
+                let m = acc_m[k];
+                let m = _mm_add_ps(m, _mm_movehl_ps(m, m));
+                let m = _mm_add_ss(m, _mm_shuffle_ps(m, m, 1));
+                out[k] = hsum(acc[k]) + _mm_cvtss_f32(m);
+            }
+            out
+        }
+    }
 }
 
 // ------------------------------------------------------------------ dispatch
@@ -299,6 +452,39 @@ pub fn dot4_f32(w: &[f32], x: [&[f32]; 4]) -> [f32; 4] {
     [dot_f32(w, x[0]), dot_f32(w, x[1]), dot_f32(w, x[2]), dot_f32(w, x[3])]
 }
 
+/// `g = silu(g) * u` (SwiGLU).
+#[inline]
+pub fn silu_mul(g: &mut [f32], u: &[f32]) {
+    #[cfg(target_arch = "x86_64")]
+    if fast() {
+        // SAFETY: AVX2 and FMA are available.
+        return unsafe { avx2::silu_mul(g, u) };
+    }
+    silu_mul_scalar(g, u)
+}
+
+/// q8_0 row · int8 activations of `K` rows.
+#[inline]
+pub fn dot_q8_0_x<const K: usize>(w: &[u8], x: [&[XBlock]; K]) -> [f32; K] {
+    #[cfg(target_arch = "x86_64")]
+    if fast() {
+        // SAFETY: AVX2, FMA and F16C are available.
+        return unsafe { avx2::dot_q8_0_x(w, x) };
+    }
+    x.map(|r| crate::quant::dot_q8_0_x_scalar(w, r))
+}
+
+/// q4_k row · int8 activations (256-blocks) of `K` rows.
+#[inline]
+pub fn dot_q4k_xk<const K: usize>(w: &[u8], x: [&[XBlockK]; K]) -> [f32; K] {
+    #[cfg(target_arch = "x86_64")]
+    if fast() {
+        // SAFETY: AVX2, FMA and F16C are available.
+        return unsafe { avx2::dot_q4k_xk(w, x) };
+    }
+    x.map(|r| crate::quant::dot_q4k_xk_scalar(w, r))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,6 +529,44 @@ mod tests {
                 crate::tensor::encode_f32(&vals(blocks * Q8_BLOCK, 7), blocks * Q8_BLOCK, crate::tensor::DType::Q8_0)
                     .unwrap();
             assert!(close(dot_q8(&w, &x), dot_q8_scalar(&w, &x)), "q8 blocks={blocks}");
+        }
+        // SiLU with the vector exp: within 2e-6 relative of the scalar one, over the whole range.
+        let g: Vec<f32> = (0..2003).map(|i| (i as f32 - 1001.0) / 10.0).collect();
+        let u = vals(2003, 30);
+        let (mut a, mut b) = (g.clone(), g.clone());
+        silu_mul(&mut a, &u);
+        silu_mul_scalar(&mut b, &u);
+        for (x, y) in a.iter().zip(&b) {
+            assert!((x - y).abs() <= 2e-6 * (1.0 + y.abs()), "silu {x} vs {y}");
+        }
+        // Integer kernels: same as the scalar reference, for 1 and 4 activation rows.
+        use crate::quant::{QK_K, XBlock, XBlockK, quantize_q4k, quantize_x, quantize_xk};
+        for supers in [1usize, 3, 8] {
+            let n = supers * QK_K;
+            let xs: Vec<Vec<XBlock>> = (0..4)
+                .map(|k| {
+                    let mut q = vec![XBlock::default(); n / 32];
+                    quantize_x(&vals(n, 10 + k), &mut q);
+                    q
+                })
+                .collect();
+            let xk: Vec<Vec<XBlockK>> = (0..4)
+                .map(|k| {
+                    let mut q = vec![XBlockK::default(); n / QK_K];
+                    quantize_xk(&vals(n, 10 + k), &mut q);
+                    q
+                })
+                .collect();
+            let rows = [&xs[0][..], &xs[1][..], &xs[2][..], &xs[3][..]];
+            let rk = [&xk[0][..], &xk[1][..], &xk[2][..], &xk[3][..]];
+            let q4 = quantize_q4k(&vals(n, 20));
+            let q8 = crate::tensor::encode_f32(&vals(n, 21), n, crate::tensor::DType::Q8_0).unwrap();
+            let (f4, f8) = (dot_q4k_xk(&q4, rk), dot_q8_0_x(&q8, rows));
+            for k in 0..4 {
+                assert!(close(f4[k], crate::quant::dot_q4k_xk_scalar(&q4, rk[k])), "q4_k supers={supers}");
+                assert!(close(f8[k], crate::quant::dot_q8_0_x_scalar(&q8, rows[k])), "q8_0 x supers={supers}");
+            }
+            assert!(close(dot_q4k_xk(&q4, [rk[2]])[0], f4[2]));
         }
     }
 }

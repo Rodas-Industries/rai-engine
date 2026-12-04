@@ -1,4 +1,4 @@
-//! Tensors: storage dtypes (f32, f16, bf16, q8_0), zero-copy mmap-backed
+//! Tensors: storage dtypes (f32, f16, bf16, q8_0, q4_k), zero-copy mmap-backed
 //! weights, and the dense `Mat` used for activations.
 
 use crate::{Error, Result};
@@ -6,6 +6,8 @@ use half::{bf16, f16};
 use memmap2::Mmap;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+
+pub use crate::quant::{Q4K_BLOCK_BYTES, QK_K};
 
 /// Elements per Q8_0 block.
 pub const Q8_BLOCK: usize = 32;
@@ -22,6 +24,10 @@ pub enum DType {
     /// multiple of 32 wide).
     #[serde(rename = "q8_0")]
     Q8_0,
+    /// 4.5 bits per weight: super-blocks of 256 values (GGUF `Q4_K` layout, see `quant`); rows
+    /// must be a multiple of 256 wide.
+    #[serde(rename = "q4_k")]
+    Q4K,
 }
 
 impl DType {
@@ -31,6 +37,7 @@ impl DType {
             "f16" | "float16" | "half" => Ok(DType::F16),
             "bf16" | "bfloat16" => Ok(DType::Bf16),
             "q8_0" | "q8" | "int8" => Ok(DType::Q8_0),
+            "q4_k" | "q4" | "int4" => Ok(DType::Q4K),
             other => Err(Error::format(format!("unknown dtype '{other}'"))),
         }
     }
@@ -41,6 +48,7 @@ impl DType {
             DType::F16 => "f16",
             DType::Bf16 => "bf16",
             DType::Q8_0 => "q8_0",
+            DType::Q4K => "q4_k",
         }
     }
 
@@ -49,7 +57,22 @@ impl DType {
             DType::F32 => numel * 4,
             DType::F16 | DType::Bf16 => numel * 2,
             DType::Q8_0 => numel / Q8_BLOCK * Q8_BLOCK_BYTES,
+            DType::Q4K => numel / QK_K * Q4K_BLOCK_BYTES,
         }
+    }
+
+    /// Values per storage block (rows must be a multiple of it wide).
+    pub fn block(self) -> usize {
+        match self {
+            DType::Q8_0 => Q8_BLOCK,
+            DType::Q4K => QK_K,
+            _ => 1,
+        }
+    }
+
+    /// Quantized to integers (multiplied through int8 activations).
+    pub fn is_quantized(self) -> bool {
+        matches!(self, DType::Q8_0 | DType::Q4K)
     }
 }
 
@@ -91,8 +114,9 @@ impl std::fmt::Debug for Tensor {
 impl Tensor {
     pub fn new(dtype: DType, shape: Vec<usize>, storage: Storage) -> Result<Self> {
         let numel: usize = shape.iter().product();
-        if dtype == DType::Q8_0 && numel % Q8_BLOCK != 0 {
-            return Err(Error::format("q8_0 tensor size must be a multiple of 32"));
+        let cols = *shape.last().unwrap_or(&1);
+        if dtype.block() > 1 && cols % dtype.block() != 0 {
+            return Err(Error::format(format!("{} rows must be a multiple of {} wide", dtype.name(), dtype.block())));
         }
         let want = dtype.storage_bytes(numel);
         if storage.bytes().len() != want {
@@ -161,6 +185,7 @@ impl Tensor {
             DType::F16 => crate::simd::dot_f16(w, x),
             DType::Bf16 => crate::simd::dot_bf16(w, x),
             DType::Q8_0 => crate::simd::dot_q8(w, x),
+            DType::Q4K => crate::quant::dot_q4k_f32(w, x),
         }
     }
 
@@ -199,6 +224,10 @@ impl Tensor {
                     }
                 }
             }
+            DType::Q4K => {
+                let n = DType::Q4K.storage_bytes(cols);
+                crate::quant::dequantize_q4k(&bytes[r * n..(r + 1) * n], out);
+            }
         }
     }
 
@@ -235,19 +264,34 @@ pub fn encode_f32(data: &[f32], cols: usize, dtype: DType) -> Result<Vec<u8>> {
             if cols % Q8_BLOCK != 0 || data.len() % Q8_BLOCK != 0 {
                 return Err(Error::format("q8_0 needs rows that are a multiple of 32 wide"));
             }
-            let mut out = Vec::with_capacity(data.len() / Q8_BLOCK * Q8_BLOCK_BYTES);
-            for blk in data.chunks_exact(Q8_BLOCK) {
-                let amax = blk.iter().fold(0f32, |m, v| m.max(v.abs()));
-                let scale = amax / 127.0;
-                let inv = if scale > 0.0 { 1.0 / scale } else { 0.0 };
-                out.extend_from_slice(&f16::from_f32(scale).to_le_bytes());
-                for v in blk {
-                    out.push(((v * inv).round().clamp(-127.0, 127.0) as i8) as u8);
+            par_encode(data, Q8_BLOCK, |part| {
+                let mut out = Vec::with_capacity(part.len() / Q8_BLOCK * Q8_BLOCK_BYTES);
+                for blk in part.chunks_exact(Q8_BLOCK) {
+                    let amax = blk.iter().fold(0f32, |m, v| m.max(v.abs()));
+                    let scale = amax / 127.0;
+                    let inv = if scale > 0.0 { 1.0 / scale } else { 0.0 };
+                    out.extend_from_slice(&f16::from_f32(scale).to_le_bytes());
+                    for v in blk {
+                        out.push(((v * inv).round().clamp(-127.0, 127.0) as i8) as u8);
+                    }
                 }
+                out
+            })
+        }
+        DType::Q4K => {
+            if cols % QK_K != 0 || data.len() % QK_K != 0 {
+                return Err(Error::format("q4_k needs rows that are a multiple of 256 wide"));
             }
-            out
+            par_encode(data, QK_K, crate::quant::quantize_q4k)
         }
     })
+}
+
+/// Encode `data` in parallel pieces of whole blocks (quantizing is CPU-bound), then concatenate.
+fn par_encode(data: &[f32], block: usize, f: impl Fn(&[f32]) -> Vec<u8> + Sync + Send) -> Vec<u8> {
+    use rayon::prelude::*;
+    let parts: Vec<Vec<u8>> = data.par_chunks(block * 256).map(&f).collect();
+    parts.concat()
 }
 
 /// Dense row-major f32 matrix used for activations.

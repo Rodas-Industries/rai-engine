@@ -157,6 +157,7 @@ fn element_bytes(dtype: DType) -> usize {
         DType::F32 => 4,
         DType::F16 | DType::Bf16 => 2,
         DType::Q8_0 => crate::tensor::Q8_BLOCK_BYTES,
+        DType::Q4K => crate::tensor::Q4K_BLOCK_BYTES,
     }
 }
 
@@ -332,6 +333,24 @@ fn quantizable(name: &str, t: &Tensor) -> bool {
     t.shape.len() == 2 && name.ends_with(".weight") && !name.contains("norm") && t.shape[0] >= 16 && t.cols() >= 32
 }
 
+/// Storage of one tensor when a model is converted to `want`.
+///
+/// q4_k keeps the token embeddings and the output head in q8_0 (the most sensitive matrices, as
+/// GGUF's Q4_K_M keeps them in more bits); rows that are not a multiple of the block wide fall
+/// back to the next format that fits (q4_k → q8_0 → f16).
+fn target_dtype(name: &str, t: &Tensor, want: DType) -> DType {
+    if !quantizable(name, t) {
+        return if t.dtype.is_quantized() { DType::F32 } else { t.dtype };
+    }
+    let mut want = want;
+    if want == DType::Q4K
+        && (name.ends_with("tok_embeddings.weight") || name.ends_with(".output.weight") || t.cols() % 256 != 0)
+    {
+        want = DType::Q8_0;
+    }
+    if want == DType::Q8_0 && t.cols() % 32 != 0 { DType::F16 } else { want }
+}
+
 /// How `convert` re-encodes a model.
 #[derive(Clone, Debug)]
 pub struct ConvertOptions {
@@ -371,13 +390,7 @@ pub fn convert_with(src: &Path, dst: &Path, o: &ConvertOptions, manifest_patch: 
     for (name, t) in &mf.tensors {
         let want =
             if o.optimize { if t.numel() >= OPTIMIZE_MIN_NUMEL { DType::Q8_0 } else { DType::F16 } } else { o.dtype };
-        let target = if quantizable(name, t) {
-            if want == DType::Q8_0 && t.cols() % 32 != 0 { DType::F16 } else { want }
-        } else if t.dtype == DType::Q8_0 {
-            DType::F32
-        } else {
-            t.dtype
-        };
+        let target = target_dtype(name, t, want);
         if target != t.dtype {
             converted += 1;
             w.add_tensor(name, &t.convert(target)?)?;
@@ -440,5 +453,18 @@ mod tests {
         convert_with(&p, &opt, &ConvertOptions { optimize: true, ..Default::default() }, None).unwrap();
         assert_eq!(ModelFile::open(&opt, false).unwrap().tensors["a.weight"].dtype, DType::F16);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn q4_k_keeps_embeddings_and_odd_widths_in_q8_0() {
+        let t = |rows: usize, cols: usize| Tensor::from_f32(vec![rows, cols], &vec![0.5; rows * cols]);
+        assert_eq!(target_dtype("lm.layers.0.ffn.w1.weight", &t(64, 512), DType::Q4K), DType::Q4K);
+        assert_eq!(target_dtype("lm.layers.0.ffn.w2.weight", &t(64, 544), DType::Q4K), DType::Q8_0);
+        assert_eq!(target_dtype("lm.tok_embeddings.weight", &t(64, 512), DType::Q4K), DType::Q8_0);
+        assert_eq!(target_dtype("lm.output.weight", &t(64, 512), DType::Q4K), DType::Q8_0);
+        assert_eq!(target_dtype("lm.layers.0.ffn.w2.weight", &t(64, 40), DType::Q4K), DType::F16);
+        assert_eq!(target_dtype("lm.norm.weight", &t(64, 512), DType::Q4K), DType::F32);
+        let q = t(64, 512).convert(DType::Q4K).unwrap();
+        assert_eq!(target_dtype("lm.norm.weight", &q, DType::F16), DType::F32);
     }
 }

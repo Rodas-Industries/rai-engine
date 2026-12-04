@@ -64,6 +64,22 @@ mod ffi {
             in_dim: c_int,
             out_dim: c_int,
         ) -> c_int;
+        /// Like `rai_cuda_linear` for quantized weights (`wtype`: 1 = q8_0, 2 = q4_k); `wh` is f16
+        /// scratch for `wh_elems` values (prompts decode weight rows into it).
+        pub fn rai_cuda_linear_q(
+            dev: c_int,
+            out: *mut f32,
+            x: *const f32,
+            xh: *mut c_void,
+            w: *const c_void,
+            wtype: c_int,
+            wh: *mut c_void,
+            wh_elems: usize,
+            bias: *const f32,
+            n: c_int,
+            in_dim: c_int,
+            out_dim: c_int,
+        ) -> c_int;
     }
 }
 

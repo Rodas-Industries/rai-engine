@@ -3,11 +3,14 @@
 //! `RUSTFLAGS="-C target-cpu=native"` (see `scripts/build.sh --native`) to get
 //! AVX2/AVX-512/NEON code paths on your machine.
 
-use crate::tensor::{Mat, Tensor};
+use crate::quant::{QK_K, XBlock, XBlockK, quantize_x, quantize_xk};
+use crate::tensor::{DType, Mat, Tensor};
 use rayon::prelude::*;
 
 /// Output rows of a weight matrix handled by one rayon task.
 const ROW_BLOCK: usize = 16;
+/// Tokens multiplied by the rows of a task before moving on (their int8 activations stay in L2).
+const TOKEN_TILE: usize = 64;
 
 #[inline]
 pub fn dot(a: &[f32], b: &[f32]) -> f32 {
@@ -36,6 +39,35 @@ pub fn axpy(y: &mut [f32], a: f32, x: &[f32]) {
     }
 }
 
+/// Every quantized weight row against every token into `out_t` (`[out, n]`): rayon tasks of
+/// `ROW_BLOCK` rows, tokens in tiles of `TOKEN_TILE`, four tokens per row read (`dot4`).
+fn quantized_rows(
+    w: &Tensor,
+    n: usize,
+    out_t: &mut [f32],
+    dot4: impl Fn(&[u8], usize) -> [f32; 4] + Sync,
+    dot1: impl Fn(&[u8], usize) -> f32 + Sync,
+) {
+    out_t.par_chunks_mut(ROW_BLOCK * n).enumerate().for_each(|(bi, chunk)| {
+        let o0 = bi * ROW_BLOCK;
+        for t0 in (0..n).step_by(TOKEN_TILE) {
+            let t1 = (t0 + TOKEN_TILE).min(n);
+            for r in 0..chunk.len() / n {
+                let wr = w.row_bytes(o0 + r);
+                let o = &mut chunk[r * n..(r + 1) * n];
+                let mut t = t0;
+                while t + 4 <= t1 {
+                    o[t..t + 4].copy_from_slice(&dot4(wr, t));
+                    t += 4;
+                }
+                for (t, v) in o.iter_mut().enumerate().take(t1).skip(t) {
+                    *v = dot1(wr, t);
+                }
+            }
+        }
+    });
+}
+
 /// `x [n, in] · wᵀ` where `w` is `[out, in]` in any storage dtype → `[n, out]`.
 pub fn matmul(x: &Mat, w: &Tensor) -> Mat {
     let out_dim = w.rows();
@@ -45,7 +77,33 @@ pub fn matmul(x: &Mat, w: &Tensor) -> Mat {
     // Results are produced transposed ([out, n]) so each task owns a contiguous
     // slice, then transposed back (cheap compared to the products).
     let mut out_t = vec![0f32; out_dim * n];
-    if let Some(wf) = w.f32_slice() {
+    if w.dtype == DType::Q4K {
+        // q4_k: activations to int8 256-blocks once, then integer dot products (4 tokens per row read).
+        let nb = in_dim / QK_K;
+        let mut xq = vec![XBlockK::default(); n * nb];
+        xq.par_chunks_mut(nb).zip(x.data.par_chunks(in_dim)).for_each(|(o, r)| quantize_xk(r, o));
+        let xr = |t: usize| &xq[t * nb..(t + 1) * nb];
+        quantized_rows(
+            w,
+            n,
+            &mut out_t,
+            |wr, t| crate::simd::dot_q4k_xk(wr, [xr(t), xr(t + 1), xr(t + 2), xr(t + 3)]),
+            |wr, t| crate::simd::dot_q4k_xk(wr, [xr(t)])[0],
+        );
+    } else if w.dtype == DType::Q8_0 {
+        // q8_0: activations to int8 32-blocks once, then integer dot products.
+        let nb = in_dim / 32;
+        let mut xq = vec![XBlock::default(); n * nb];
+        xq.par_chunks_mut(nb).zip(x.data.par_chunks(in_dim)).for_each(|(o, r)| quantize_x(r, o));
+        let xr = |t: usize| &xq[t * nb..(t + 1) * nb];
+        quantized_rows(
+            w,
+            n,
+            &mut out_t,
+            |wr, t| crate::simd::dot_q8_0_x(wr, [xr(t), xr(t + 1), xr(t + 2), xr(t + 3)]),
+            |wr, t| crate::simd::dot_q8_0_x(wr, [xr(t)])[0],
+        );
+    } else if let Some(wf) = w.f32_slice() {
         out_t.par_chunks_mut(ROW_BLOCK * n).enumerate().for_each(|(bi, chunk)| {
             let o0 = bi * ROW_BLOCK;
             for r in 0..chunk.len() / n {
@@ -127,6 +185,27 @@ pub fn layernorm(x: &Mat, w: &[f32], b: Option<&[f32]>, eps: f32) -> Mat {
         }
     });
     out
+}
+
+/// Elements per rayon task of the element-wise ops.
+const ELEM_BLOCK: usize = 16 * 1024;
+
+/// `f` on every element, in parallel.
+pub fn map_inplace(x: &mut [f32], f: impl Fn(f32) -> f32 + Sync) {
+    x.par_chunks_mut(ELEM_BLOCK).for_each(|c| c.iter_mut().for_each(|v| *v = f(*v)));
+}
+
+/// Gated FFN: `gate = act(gate) * up` (SiLU for SwiGLU, else GELU), in parallel.
+pub fn gated(gate: &mut [f32], up: &[f32], swiglu: bool) {
+    gate.par_chunks_mut(ELEM_BLOCK).zip(up.par_chunks(ELEM_BLOCK)).for_each(|(g, u)| {
+        if swiglu {
+            crate::simd::silu_mul(g, u);
+        } else {
+            for (g, u) in g.iter_mut().zip(u) {
+                *g = gelu(*g) * u;
+            }
+        }
+    });
 }
 
 #[inline]
@@ -265,6 +344,27 @@ mod tests {
         let yq = matmul(&x, &w.convert(DType::F16).unwrap());
         for (a, b) in y.data.iter().zip(&yq.data) {
             assert!((a - b).abs() < 0.05);
+        }
+    }
+
+    #[test]
+    fn quantized_matmul_matches_its_decoded_weights() {
+        // 1, 2 (generation) and 7 (prompt: four-token kernel + remainder) tokens, q8_0 and q4_k.
+        let (i, o) = (512, 24);
+        let wv: Vec<f32> = (0..o * i).map(|v| ((v * 37 % 101) as f32 - 50.0) / 60.0).collect();
+        let w = Tensor::from_f32(vec![o, i], &wv);
+        for n in [1, 2, 7] {
+            let x = Mat::from_vec(n, i, (0..n * i).map(|v| ((v * 13 % 29) as f32 - 14.0) / 15.0).collect());
+            for dt in [DType::Q8_0, DType::Q4K] {
+                let q = w.convert(dt).unwrap();
+                let y = matmul(&x, &q);
+                let exact = matmul(&x, &Tensor::from_f32(vec![o, i], &q.to_f32_vec()));
+                // int8 activations: an error of ~1% of the output scale per value (σ), like llama.cpp.
+                let scale = (exact.data.iter().map(|v| v * v).sum::<f32>() / exact.data.len() as f32).sqrt();
+                for (a, b) in y.data.iter().zip(&exact.data) {
+                    assert!((a - b).abs() < 0.05 * scale, "{dt:?} n={n}: {a} vs {b} (scale {scale})");
+                }
+            }
         }
     }
 }

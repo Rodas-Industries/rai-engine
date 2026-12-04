@@ -368,7 +368,7 @@ pub unsafe extern "C" fn rai_pipeline_emit(ctx: *mut RaiPipelineCtx, event_json:
 
 // ------------------------------------------------------------------- models
 
-/// Convert a model file (e.g. to q8_0/f16). options: `{"dtype": "q8_0", "manifest": {...patch}}`.
+/// Convert a model file (e.g. to q4_k/q8_0/f16). options: `{"dtype": "q8_0", "manifest": {...patch}}`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rai_model_convert(
     src: *const c_char,

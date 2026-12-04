@@ -21,13 +21,19 @@ All integers are little-endian.
 | `f16` | IEEE-754 binary16 |
 | `bf16` | bfloat16 |
 | `q8_0` | per row, blocks of 32 values: f16 scale `d` then 32 × i8 `q`; value = `d · q` (rows must be a multiple of 32 wide) |
+| `q4_k` | per row, super-blocks of 256 values in 144 bytes (4.5 bits per weight, GGUF's `Q4_K` layout): f16 `d`, f16 `dmin`, 12 bytes of 6-bit scales and mins for the 8 sub-blocks of 32, then 128 bytes of 4-bit `q` (byte `i` of group `g` holds values `64g + i` in its low nibble and `64g + 32 + i` in its high one); value = `d · scale[j] · q − dmin · min[j]` (rows must be a multiple of 256 wide) |
 
 Writers write `<file>.rai.tmp` then rename. `rai convert` quantizes 2-D
 `*.weight` matrices (not norms, biases, codebooks or position tables).
 `rai convert --optimize` picks per matrix: q8_0 for those of at least 2²⁰ values
 (embeddings / output head, large layers: memory-bound, halving their bytes pays),
-f16 for smaller ones. Outputs stay nearly identical (mean KL ≈ 1e-4 against f32
-on the test models).
+f16 for smaller ones. Outputs stay nearly identical (mean KL ≈ 2e-3 against f32
+on a trained test model).
+
+`--dtype q4_k` keeps the token embeddings and the output head in q8_0 (the most
+sensitive matrices; GGUF's Q4_K_M keeps them in more bits too), and so are
+matrices whose rows are not a multiple of 256 wide. On an 18M-parameter
+Wikipedia model: q8_0 +0.3 % perplexity, q4_k +4 % (larger models lose less).
 
 ## `.m.rai` ("Minimalized Compiled RAI Model")
 

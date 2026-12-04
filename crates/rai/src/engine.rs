@@ -16,7 +16,8 @@ use std::sync::{Arc, RwLock};
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EngineConfig {
-    /// Worker threads for CPU kernels (0 = all cores).
+    /// Worker threads for CPU kernels (0 = one per physical core: generation is memory-bound, and
+    /// a second thread per core only competes for the same memory bandwidth).
     pub threads: usize,
     pub device: DeviceConfig,
     pub limits: Limits,
@@ -38,9 +39,7 @@ pub struct Engine {
 impl Engine {
     pub fn new(cfg: EngineConfig) -> Result<Self> {
         let mut b = rayon::ThreadPoolBuilder::new().thread_name(|i| format!("rai-worker-{i}"));
-        if cfg.threads > 0 {
-            b = b.num_threads(cfg.threads);
-        }
+        b = b.num_threads(if cfg.threads > 0 { cfg.threads } else { crate::device::physical_cores() });
         let pool = b.build().map_err(|e| Error::device(format!("thread pool: {e}")))?;
         Ok(Engine { cfg, pool, models: RwLock::new(BTreeMap::new()), plugins: RwLock::new(Plugins::new()) })
     }
@@ -88,6 +87,11 @@ impl Engine {
         // `Model::name` is informational; the registry key is authoritative.
         m.insert(to.to_string(), model);
         Ok(())
+    }
+
+    /// Run `f` on the engine's thread pool (the one tasks use).
+    pub fn install<R: Send>(&self, f: impl FnOnce() -> R + Send) -> R {
+        self.pool.install(f)
     }
 
     pub fn model(&self, name: &str) -> Result<Arc<Model>> {
