@@ -128,7 +128,13 @@ impl Engine {
     pub fn run(&self, task: &str, req: &Value, stream: Option<StreamFn<'_>>) -> Result<Value> {
         let model = self.route(task, req)?;
         let plugins = self.plugins.read().map_err(|_| Error::model("plugin registry poisoned"))?.clone();
-        self.pool.install(|| tasks::run_with(&model, &self.cfg.limits, &plugins, task, req, stream, 0))
+        let mut out =
+            self.pool.install(|| tasks::run_with(&model, &self.cfg.limits, &plugins, task, req, stream, 0))?;
+        // Report the registry name it was asked for: `Model::name` is stale after `rename_model`.
+        if let (Some(name), Some(o)) = (req.get("model").and_then(Value::as_str), out.as_object_mut()) {
+            o.insert("model".into(), Value::String(name.to_string()));
+        }
+        Ok(out)
     }
 
     /// Register (or replace) a pipeline. It runs for tasks with

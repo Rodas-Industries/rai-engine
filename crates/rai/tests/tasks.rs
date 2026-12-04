@@ -167,6 +167,8 @@ fn quantized_model_and_custom_task() {
     assert!(e.run("haiku", &json!({}), None).is_err(), "missing field must fail");
     e.rename_model("q", "main").unwrap();
     assert!(e.model("main").is_ok() && e.model("q").is_err());
+    let out = e.run("haiku", &json!({ "model": "main", "topic": "rust", "max_tokens": 2, "seed": 1 }), None).unwrap();
+    assert_eq!(out["model"], "main", "results name the model it serves as after a rename");
 }
 
 #[test]
