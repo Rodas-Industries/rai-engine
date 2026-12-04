@@ -372,8 +372,19 @@ def read_chunk(path: str | os.PathLike) -> tuple[list[int], list[int]]:
         _lib.rai_u64_free(offs, no)
 
 
-def convert(src: str | os.PathLike, dst: str | os.PathLike, dtype: str = "q8_0", manifest_patch: Optional[dict] = None) -> dict:
-    opts = {"dtype": dtype}
+def convert(
+    src: str | os.PathLike,
+    dst: str | os.PathLike,
+    dtype: str = "q8_0",
+    manifest_patch: Optional[dict] = None,
+    optimize: bool = False,
+    compress: bool = False,
+    level: int = 19,
+) -> dict:
+    """Re-encode a model. `optimize`: large matrices in q8_0, small ones in f16 (faster, nearly the
+    same outputs; `dtype` is then ignored). `compress` (or a `.m.rai` destination): write a
+    Zstd-compressed `.m.rai` ("Minimalized Compiled RAI Model") that `Engine.load_model` reads."""
+    opts = {"dtype": dtype, "optimize": optimize, "compress": compress, "level": level}
     if manifest_patch:
         opts["manifest"] = manifest_patch
     return _json_call(_lib.rai_model_convert, _b(str(src)), _b(str(dst)), _b(json.dumps(opts)))

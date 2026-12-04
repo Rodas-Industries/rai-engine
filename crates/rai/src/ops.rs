@@ -11,21 +11,22 @@ const ROW_BLOCK: usize = 16;
 
 #[inline]
 pub fn dot(a: &[f32], b: &[f32]) -> f32 {
-    let n = a.len().min(b.len());
-    let (a, b) = (&a[..n], &b[..n]);
-    let mut acc = [0f32; 16];
-    let mut ca = a.chunks_exact(16);
-    let mut cb = b.chunks_exact(16);
-    for (x, y) in (&mut ca).zip(&mut cb) {
-        for i in 0..16 {
-            acc[i] += x[i] * y[i];
-        }
+    crate::simd::dot_f32(a, b)
+}
+
+/// One weight row (f32) against every activation row, four at a time (the row is read once per four).
+#[inline]
+fn row_times_x(wrow: &[f32], x: &Mat, out: &mut [f32]) {
+    let n = x.rows;
+    let mut t = 0;
+    while t + 4 <= n {
+        let r = crate::simd::dot4_f32(wrow, [x.row(t), x.row(t + 1), x.row(t + 2), x.row(t + 3)]);
+        out[t..t + 4].copy_from_slice(&r);
+        t += 4;
     }
-    let mut s: f32 = acc.iter().sum();
-    for (x, y) in ca.remainder().iter().zip(cb.remainder()) {
-        s += x * y;
+    for (t, o) in out.iter_mut().enumerate().take(n).skip(t) {
+        *o = dot(wrow, x.row(t));
     }
-    s
 }
 
 #[inline]
@@ -48,22 +49,28 @@ pub fn matmul(x: &Mat, w: &Tensor) -> Mat {
         out_t.par_chunks_mut(ROW_BLOCK * n).enumerate().for_each(|(bi, chunk)| {
             let o0 = bi * ROW_BLOCK;
             for r in 0..chunk.len() / n {
-                let wrow = &wf[(o0 + r) * in_dim..(o0 + r + 1) * in_dim];
+                row_times_x(&wf[(o0 + r) * in_dim..(o0 + r + 1) * in_dim], x, &mut chunk[r * n..(r + 1) * n]);
+            }
+        });
+    } else if n <= 2 {
+        // Generation: one or two tokens, every weight read once, straight from its storage dtype.
+        out_t.par_chunks_mut(ROW_BLOCK * n).enumerate().for_each(|(bi, chunk)| {
+            let o0 = bi * ROW_BLOCK;
+            for r in 0..chunk.len() / n {
                 for t in 0..n {
-                    chunk[r * n + t] = dot(wrow, x.row(t));
+                    chunk[r * n + t] = w.dot_row(o0 + r, x.row(t));
                 }
             }
         });
     } else {
+        // Prompts: decode each row once, then use it for every token.
         out_t.par_chunks_mut(ROW_BLOCK * n).enumerate().for_each_init(
             || vec![0f32; in_dim],
             |buf, (bi, chunk)| {
                 let o0 = bi * ROW_BLOCK;
                 for r in 0..chunk.len() / n {
                     w.row_to_f32(o0 + r, buf);
-                    for t in 0..n {
-                        chunk[r * n + t] = dot(buf, x.row(t));
-                    }
+                    row_times_x(buf, x, &mut chunk[r * n..(r + 1) * n]);
                 }
             },
         );

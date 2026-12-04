@@ -24,6 +24,29 @@ All integers are little-endian.
 
 Writers write `<file>.rai.tmp` then rename. `rai convert` quantizes 2-D
 `*.weight` matrices (not norms, biases, codebooks or position tables).
+`rai convert --optimize` picks per matrix: q8_0 for those of at least 2²⁰ values
+(embeddings / output head, large layers: memory-bound, halving their bytes pays),
+f16 for smaller ones. Outputs stay nearly identical (mean KL ≈ 1e-4 against f32
+on the test models).
+
+## `.m.rai` ("Minimalized Compiled RAI Model")
+
+A compressed `.rai`, written by `rai convert --compress` (or any output named
+`*.m.rai`) and loaded by `load_model` like a `.rai` (detected by its magic, not
+its name). Lossless: the same tensors come back.
+
+```
+0   8 bytes   magic "RAIMINI1"
+8   u32       version (1)
+12  u32       flags: bit 0 = tensor bytes split into planes
+16  u64       length of the decompressed .rai image
+24  ...       one Zstd frame (level 19 by default, multithreaded): the .rai image
+```
+
+With bit 0, the data of every tensor is stored as byte planes (byte 0 of every
+element, then byte 1…; a q8_0 block of 34 bytes counts as one element), which
+compresses floats noticeably better. A `.m.rai` cannot be memory-mapped: it is
+decompressed into memory on load. `rai inspect` decodes only the header.
 
 ### Manifest
 

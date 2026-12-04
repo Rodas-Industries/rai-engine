@@ -290,11 +290,14 @@ public sealed unsafe class RaiPipelineContext
 /// <summary>Model file utilities.</summary>
 public static unsafe class RaiModels
 {
-    /// <summary>Re-encode a model, e.g. to "q8_0" or "f16".</summary>
-    public static JsonNode Convert(string src, string dst, string dtype = "q8_0", JsonNode? manifestPatch = null)
+    /// <summary>Re-encode a model, e.g. to "q8_0" or "f16". <paramref name="optimize"/>: large matrices in
+    /// q8_0, small ones in f16 (faster, nearly the same outputs). <paramref name="compress"/> (or a
+    /// ".m.rai" destination): a Zstd-compressed "Minimalized Compiled RAI Model".</summary>
+    public static JsonNode Convert(string src, string dst, string dtype = "q8_0", JsonNode? manifestPatch = null,
+        bool optimize = false, bool compress = false)
     {
         Native.EnsureResolver();
-        var opts = new JsonObject { ["dtype"] = dtype };
+        var opts = new JsonObject { ["dtype"] = dtype, ["optimize"] = optimize, ["compress"] = compress };
         if (manifestPatch is not null) opts["manifest"] = manifestPatch.DeepClone();
         using var s = new Utf8(src);
         using var d = new Utf8(dst);

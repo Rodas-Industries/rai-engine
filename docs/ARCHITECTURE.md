@@ -66,9 +66,16 @@ model). See [`TASKS.md`](TASKS.md#custom-tasks).
 ## Execution
 
 - Activations are f32. Weights may be f32, f16, bf16 or q8_0 and are
-  memory-mapped; CPU matmuls dequantize one weight row at a time.
+  memory-mapped (`.m.rai` files are decompressed into memory instead).
 - **CPU**: rayon thread pool owned by the engine; matmul parallelizes over
-  output rows (16-row tasks), attention over heads.
+  output rows (16-row tasks), attention over heads. Kernels (`simd.rs`) are picked
+  at run time: AVX2 + FMA + F16C when the CPU has them (any build, no
+  `target-cpu=native` needed), portable scalar code otherwise (`RAI_NO_SIMD=1`
+  forces it). Generation (1–2 tokens) reads each weight row straight from its
+  storage (f16/bf16/q8_0 dot products, no decoded copy); prompts decode a row
+  once and use it for four tokens at a time.
+- **Sampling** only sorts the `top_k` best logits (a partial selection first), so
+  large vocabularies cost no full sort per token.
 - **CUDA**: the first `k` layers of a transformer are uploaded as f16; GEMMs
   run through `cublasGemmEx` (f16 inputs, f32 accumulation); norms, RoPE,
   attention and activations are custom kernels. KV caches live on the device.

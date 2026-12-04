@@ -58,6 +58,15 @@ enum Cmd {
         output: PathBuf,
         #[arg(long, default_value = "q8_0")]
         dtype: String,
+        /// Faster, nearly identical model: large matrices in q8_0, small ones in f16 (ignores --dtype)
+        #[arg(long)]
+        optimize: bool,
+        /// Write a compressed .m.rai (also chosen when OUTPUT ends with .m.rai)
+        #[arg(long)]
+        compress: bool,
+        /// Zstd level of .m.rai files (1-22)
+        #[arg(long, default_value_t = 19)]
+        level: i32,
     },
     /// Run one task with a JSON request (use '-' to read it from stdin).
     Run {
@@ -184,8 +193,14 @@ fn real_main(cli: Cli) -> rai::Result<()> {
             let params: usize = h.tensors.values().map(|t| t.shape.iter().product::<usize>()).sum();
             pretty(&json!({ "manifest": m, "tensors": h.tensors.len(), "parameters": params }));
         }
-        Cmd::Convert { input, output, dtype } => {
-            pretty(&rai::format::model_file::convert(&input, &output, DType::parse(&dtype)?, None)?)
+        Cmd::Convert { input, output, dtype, optimize, compress, level } => {
+            let o = rai::format::model_file::ConvertOptions {
+                dtype: DType::parse(&dtype)?,
+                optimize,
+                compress,
+                level: level.clamp(1, 22),
+            };
+            pretty(&rai::format::model_file::convert_with(&input, &output, &o, None)?)
         }
         Cmd::Run { model, task, request, stream, dev } => {
             let e = engine(&model, &dev)?;

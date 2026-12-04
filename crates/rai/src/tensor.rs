@@ -138,6 +138,32 @@ impl Tensor {
         bytemuck::try_cast_slice(self.bytes()).ok()
     }
 
+    /// Storage bytes of row `r`.
+    #[inline]
+    pub fn row_bytes(&self, r: usize) -> &[u8] {
+        let n = self.dtype.storage_bytes(self.cols());
+        &self.bytes()[r * n..(r + 1) * n]
+    }
+
+    /// Row `r` · `x` (len == cols), read straight from the storage dtype (SIMD when available).
+    #[inline]
+    pub fn dot_row(&self, r: usize, x: &[f32]) -> f32 {
+        let w = self.row_bytes(r);
+        match self.dtype {
+            DType::F32 => match bytemuck::try_cast_slice::<u8, f32>(w) {
+                Ok(f) => crate::simd::dot_f32(f, x),
+                Err(_) => {
+                    let mut buf = vec![0f32; x.len()];
+                    self.row_to_f32(r, &mut buf);
+                    crate::simd::dot_f32(&buf, x)
+                }
+            },
+            DType::F16 => crate::simd::dot_f16(w, x),
+            DType::Bf16 => crate::simd::dot_bf16(w, x),
+            DType::Q8_0 => crate::simd::dot_q8(w, x),
+        }
+    }
+
     /// Decode row `r` into `out` (len == cols), whatever the storage dtype.
     pub fn row_to_f32(&self, r: usize, out: &mut [f32]) {
         let cols = self.cols();
@@ -155,12 +181,7 @@ impl Tensor {
                     }
                 }
             }
-            DType::F16 => {
-                let src = &bytes[r * cols * 2..(r + 1) * cols * 2];
-                for (o, c) in out.iter_mut().zip(src.chunks_exact(2)) {
-                    *o = f16::from_le_bytes([c[0], c[1]]).to_f32();
-                }
-            }
+            DType::F16 => crate::simd::decode_f16(&bytes[r * cols * 2..(r + 1) * cols * 2], out),
             DType::Bf16 => {
                 let src = &bytes[r * cols * 2..(r + 1) * cols * 2];
                 for (o, c) in out.iter_mut().zip(src.chunks_exact(2)) {

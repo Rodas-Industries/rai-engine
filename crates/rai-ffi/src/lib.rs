@@ -379,8 +379,13 @@ pub unsafe extern "C" fn rai_model_convert(
     guard(err, std::ptr::null_mut(), || {
         // SAFETY: forwarded.
         let (src, dst, opts) = unsafe { (cstr(src, "src")?, cstr(dst, "dst")?, opt_json(options_json)?) };
-        let dtype = DType::parse(opts.get("dtype").and_then(Value::as_str).unwrap_or("q8_0"))?;
-        let out = rai::format::model_file::convert(Path::new(src), Path::new(dst), dtype, opts.get("manifest"))?;
+        let o = rai::format::model_file::ConvertOptions {
+            dtype: DType::parse(opts.get("dtype").and_then(Value::as_str).unwrap_or("q8_0"))?,
+            optimize: opts.get("optimize").and_then(Value::as_bool).unwrap_or(false),
+            compress: opts.get("compress").and_then(Value::as_bool).unwrap_or(false),
+            level: opts.get("level").and_then(Value::as_i64).map_or(19, |l| l.clamp(1, 22) as i32),
+        };
+        let out = rai::format::model_file::convert_with(Path::new(src), Path::new(dst), &o, opts.get("manifest"))?;
         Ok(to_c(out.to_string()))
     })
 }

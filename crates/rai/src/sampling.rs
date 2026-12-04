@@ -107,10 +107,12 @@ impl Sampler {
         for (_, v) in cand.iter_mut() {
             *v /= p.temperature;
         }
-        cand.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
         if p.top_k > 0 && cand.len() > p.top_k {
+            // Only the top k are sorted (a full sort of a large vocabulary costs more than the step).
+            cand.select_nth_unstable_by(p.top_k - 1, |a, b| b.1.total_cmp(&a.1));
             cand.truncate(p.top_k);
         }
+        cand.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
         let m = cand[0].1;
         let mut probs: Vec<f32> = cand.iter().map(|(_, v)| (v - m).exp()).collect();
         let sum: f32 = probs.iter().sum();

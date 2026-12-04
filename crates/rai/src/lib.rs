@@ -21,6 +21,7 @@ pub mod nn;
 pub mod ops;
 pub mod rng;
 pub mod sampling;
+pub mod simd;
 pub mod tasks;
 pub mod tensor;
 pub mod tokenizer;
