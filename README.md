@@ -46,6 +46,41 @@ Random weights produce random output: to get a useful model, train one with
 [rodasai](https://github.com/Rodas-Industries/rodasai) (Python training →
 `.rai` checkpoints) or convert your own weights to the documented format.
 
+## Training data
+
+A model is only as good as its text: a small model needs clean prose, and lots of it
+(rodasai's training checks this before it starts). Some places to get it:
+
+**Sites to crawl.** Each allows crawlers in its robots.txt and has a license that
+permits reuse. rodasai's `config/example.training.toml` starts from all of them.
+
+| Site | What | License |
+|---|---|---|
+| [Wikipedia](https://www.wikipedia.org/) (en, fr, [Simple English](https://simple.wikipedia.org/)) | encyclopedia; Simple English uses short sentences, good for small models | CC BY-SA |
+| [Vikidia](https://fr.vikidia.org/) | French encyclopedia for 8-13 year olds | CC BY-SA |
+| [Wikibooks](https://www.wikibooks.org/), [Wikiversity](https://www.wikiversity.org/) | textbooks, courses, a cookbook | CC BY-SA |
+| [Wikivoyage](https://www.wikivoyage.org/), [Wikinews](https://www.wikinews.org/) | travel guides, news | CC BY-SA |
+| [OpenStax](https://openstax.org/) | college textbooks (biology, physics, history…) | CC BY |
+| [NASA Science](https://science.nasa.gov/) | astronomy, Earth and space science | public domain (US) |
+| [Python docs](https://docs.python.org/3/), [MDN](https://developer.mozilla.org/), [the Rust book](https://doc.rust-lang.org/book/) | programming guides | PSF, CC BY-SA, MIT / Apache-2.0 |
+
+**Datasets to download.** Use these files instead of crawling the sites; they are
+bigger and put no load on the sites.
+
+| Source | What | License |
+|---|---|---|
+| [Wikipedia dumps](https://dumps.wikimedia.org/) | all of Wikipedia (and its sister projects), every language | CC BY-SA |
+| [Project Gutenberg](https://www.gutenberg.org/policy/robot_access.html) | 70,000+ books; the site is for people, so use its mirrors | public domain (US) |
+| [arXiv](https://info.arxiv.org/help/bulk_data.html) | scientific papers and abstracts (bulk data or [API](https://info.arxiv.org/help/api/index.html)) | per paper |
+| [Stack Exchange dump](https://archive.org/details/stackexchange) | questions and answers, good for chat | CC BY-SA |
+| [TinyStories](https://huggingface.co/datasets/roneneldan/TinyStories) | simple stories made to train tiny models that write fluently | CDLA-Sharing-1.0 |
+| [FineWeb-Edu](https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu) | filtered educational web pages, billions of tokens | ODC-By |
+| [Common Crawl](https://commoncrawl.org/) | the whole web; needs heavy filtering | per page |
+
+Keep the license and attribution of what you train on, and respect each site's
+robots.txt and terms. Downloaded text enters rodasai's pipeline as raw shards
+(`data/raw/*.jsonl.zst`, one `{"url", "text"}` object per document) before `clean`.
+
 ### Python
 
 ```python
