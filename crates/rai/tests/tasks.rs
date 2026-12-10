@@ -92,6 +92,16 @@ fn every_builtin_task_runs() {
     assert!(mesh["mesh"]["obj"].as_str().unwrap().contains("\nf "));
     run(&e, "mesh_edit", with(json!({ "mesh": b64_encode(OBJ.as_bytes()), "instruction": "taller" })));
     run(&e, "image_to_3d", with(json!({ "image": png() })));
+    let notes = [rai::modality::midi::Note { start: 0.0, end: 0.5, pitch: 60, velocity: 90, program: 0 }];
+    let mid = b64_encode(&rai::modality::midi::write(&notes).unwrap());
+    let g = run(&e, "midi_generation", with(json!({ "prompt": "a waltz", "max_tokens": 40, "render_audio": true })));
+    assert!(rai::modality::midi::is_midi(&base64_decode(g["midi"]["b64"].as_str().unwrap())));
+    assert_eq!(g["midi"]["audio"]["mime"], "audio/wav");
+    run(&e, "midi_edit", with(json!({ "midi": mid, "instruction": "add a bass line", "max_tokens": 16 })));
+    // MIDI also works where audio is expected (rendered by the built-in synthesizer).
+    run(&e, "audio_understanding", with(json!({ "audio": mid })));
+    let codes = run(&e, "preprocess", json!({ "modality": "midi", "data": mid, "target": "codec" }));
+    assert_eq!(codes["items"][0]["codes"].as_array().unwrap().len(), 5); // instrument, velocity, on, wait, off
     let emb = run(&e, "embeddings", json!({ "input": ["a", "b c"] }));
     let v0 = emb["data"][0]["embedding"].as_array().unwrap();
     assert_eq!(v0.len(), 32);

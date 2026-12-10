@@ -31,3 +31,5 @@ crc32fast.workspace = true
 base64.workspace = true
 image.workspace = true
 hound.workspace = true
+symphonia.workspace = true
+midly.workspace = true

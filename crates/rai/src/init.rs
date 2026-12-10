@@ -25,6 +25,7 @@ pub fn component_tensors(name: &str, c: &ComponentConfig) -> Vec<(String, Vec<us
     let p = name;
     match c {
         ComponentConfig::Transformer(t) => transformer_tensors(p, t, &mut v),
+        ComponentConfig::VqCodec(cfg) if matches!(cfg.geometry, crate::nn::CodecGeometry::Midi { .. }) => {}
         ComponentConfig::VqCodec(cfg) => {
             let pd = cfg.geometry.patch_dim();
             v.push((format!("{p}.codebook"), vec![cfg.codebook_size, cfg.code_dim], Init::Normal(1.0)));
@@ -275,6 +276,14 @@ pub fn preset(name: &str) -> Result<Value> {
         );
         c.insert("audio_codec".into(), codec(CodecGeometry::Audio { sample_rate: 16_000, frame: 320 }, codebook, 64));
         c.insert("mesh_codec".into(), codec(CodecGeometry::Mesh { grid: 32, patch: 4 }, codebook.min(1024), 32));
+        c.insert(
+            "midi_codec".into(),
+            codec(
+                CodecGeometry::Midi { step_ms: 10, shift_steps: 100 },
+                crate::modality::midi::vocab_size(100) as usize,
+                0,
+            ),
+        );
         c.insert("embed_head".into(), head(d, d.min(512)));
         c.insert("rerank_head".into(), head(d, 1));
         c
@@ -311,6 +320,14 @@ pub fn preset(name: &str) -> Result<Value> {
             c.insert("image_codec".into(), codec(CodecGeometry::Image { size: 32, patch: 8, channels: 3 }, 64, 16));
             c.insert("audio_codec".into(), codec(CodecGeometry::Audio { sample_rate: 8_000, frame: 400 }, 64, 16));
             c.insert("mesh_codec".into(), codec(CodecGeometry::Mesh { grid: 16, patch: 4 }, 64, 16));
+            c.insert(
+                "midi_codec".into(),
+                codec(
+                    CodecGeometry::Midi { step_ms: 10, shift_steps: 100 },
+                    crate::modality::midi::vocab_size(100) as usize,
+                    0,
+                ),
+            );
             c.insert("embed_head".into(), head(64, 32));
             c.insert("rerank_head".into(), head(64, 1));
             c.insert(

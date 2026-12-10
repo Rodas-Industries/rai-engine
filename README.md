@@ -19,6 +19,7 @@ It powers [rodasai](https://github.com/Rodas-Industries/rodasai).
 | Text | `chat` (multimodal messages), `completion`, `embeddings`, `rerank`, `decision` |
 | Vision | `image_vision`, `video_vision`, `mesh_vision` (3D vision), `audio_understanding` |
 | Speech & audio | `transcription` (STT with segment/word timestamps), `tts`, `music_generation`, `audio_edit` |
+| MIDI | `midi_generation`, `midi_edit`: the model reads and writes real `.mid` files (symbolic tokens, no codec to train), with an optional WAV preview from the built-in synthesizer |
 | Generation & editing | `image_generation`, `image_edit`, `video_generation`, `video_edit`, `mesh_generation` (3D), `mesh_edit`, `image_to_mesh` (image → 3D) |
 | Language | `translation`, `summarization`, `extraction` (JSON), tools / function calling and JSON mode on every chat |
 | Classification & scoring | `classification`, `ner`, `perplexity`, `similarity`, `image_classification`, `video_classification`, `audio_classification`, `mesh_classification` |
@@ -27,6 +28,10 @@ It powers [rodasai](https://github.com/Rodas-Industries/rodasai).
 | Utilities | `tokenize`, `detokenize`, `logits`, `preprocess` |
 
 Aliases such as `stt`, `speech`, `3d_generation` or `image_to_3d` are accepted.
+
+**Media formats.** Audio: WAV, MP3, FLAC, Ogg Vorbis, AAC / M4A, and MIDI (rendered to audio).
+Images: PNG, JPEG, WebP, GIF, BMP. Video: GIF, animated WebP, Y4M. 3D: OBJ, PLY, STL, GLB,
+JSON points. Everything is decoded in-process, without ffmpeg.
 Full request/response reference: [`docs/TASKS.md`](docs/TASKS.md).
 
 ## Quick start

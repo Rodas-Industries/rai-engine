@@ -1,5 +1,5 @@
-//! Video: GIF and Y4M (YUV4MPEG2, 4:2:0) input, GIF output. No ffmpeg needed;
-//! convert MP4/WebM to Y4M or GIF upstream (the runtime can do it).
+//! Video: GIF, animated WebP and Y4M (YUV4MPEG2, 4:2:0) input, GIF output. No ffmpeg needed;
+//! convert MP4/WebM to Y4M or GIF upstream (`rodasai-train import` does it with ffmpeg).
 
 use crate::{Error, Result};
 use image::codecs::gif::{GifDecoder, GifEncoder, Repeat};
@@ -15,12 +15,18 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<DynamicImage>> {
         let frames = dec.into_frames().collect_frames().map_err(|e| Error::request(format!("bad GIF: {e}")))?;
         return Ok(frames.into_iter().map(|f| DynamicImage::ImageRgba8(f.into_buffer())).collect());
     }
+    if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP".as_slice()) {
+        let dec = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes))
+            .map_err(|e| Error::request(format!("bad WebP: {e}")))?;
+        if dec.has_animation() {
+            let frames = dec.into_frames().collect_frames().map_err(|e| Error::request(format!("bad WebP: {e}")))?;
+            return Ok(frames.into_iter().map(|f| DynamicImage::ImageRgba8(f.into_buffer())).collect());
+        }
+    }
     // A single still image is a 1-frame video.
-    Ok(vec![
-        super::image::decode(bytes).map_err(|_| {
-            Error::request("unsupported video format: send GIF or Y4M (YUV4MPEG2), or a list of frames")
-        })?,
-    ])
+    Ok(vec![super::image::decode(bytes).map_err(|_| {
+        Error::request("unsupported video format: send GIF, animated WebP or Y4M (YUV4MPEG2), or a list of frames")
+    })?])
 }
 
 /// Keep at most `max` frames, evenly spaced.

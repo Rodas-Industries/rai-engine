@@ -1,5 +1,5 @@
-//! 3D: OBJ / ASCII PLY / JSON point clouds → voxel grid → patches, and voxel
-//! grids → OBJ meshes (exposed voxel faces).
+//! 3D: OBJ / ASCII PLY / STL (binary or ASCII) / glTF binary (GLB) / JSON point clouds → voxel grid
+//! → patches, and voxel grids → OBJ meshes (exposed voxel faces).
 
 use crate::tensor::Mat;
 use crate::{Error, Result};
@@ -11,8 +11,17 @@ pub struct Mesh {
 }
 
 pub fn parse(bytes: &[u8]) -> Result<Mesh> {
-    let text =
-        std::str::from_utf8(bytes).map_err(|_| Error::request("3D input must be text (OBJ, ASCII PLY or JSON)"))?;
+    if bytes.starts_with(b"glTF") {
+        return parse_glb(bytes);
+    }
+    if is_binary_stl(bytes) {
+        return parse_stl_binary(bytes);
+    }
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| Error::request("unsupported 3D format: send OBJ, PLY (ASCII), STL, GLB or JSON points"))?;
+    if text.trim_start().starts_with("solid") && text.contains("facet") {
+        return parse_stl_ascii(text);
+    }
     let t = text.trim_start();
     if t.starts_with('{') {
         return parse_json(t);
@@ -21,6 +30,132 @@ pub fn parse(bytes: &[u8]) -> Result<Mesh> {
         return parse_ply(t);
     }
     parse_obj(t)
+}
+
+/// Binary STL: 80-byte header, triangle count, 50 bytes per triangle (normal, 3 vertices, attribute).
+fn is_binary_stl(bytes: &[u8]) -> bool {
+    if bytes.len() < 84 {
+        return false;
+    }
+    let n = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
+    n > 0 && bytes.len() == 84 + n * 50
+}
+
+fn f32_at(b: &[u8], at: usize) -> f32 {
+    f32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+}
+
+fn parse_stl_binary(bytes: &[u8]) -> Result<Mesh> {
+    let n = (bytes.len() - 84) / 50;
+    let mut vertices = Vec::with_capacity(n * 3);
+    let mut faces = Vec::with_capacity(n);
+    for t in 0..n {
+        let base = 84 + t * 50 + 12; // skip the normal
+        for v in 0..3 {
+            let at = base + v * 12;
+            vertices.push([f32_at(bytes, at), f32_at(bytes, at + 4), f32_at(bytes, at + 8)]);
+        }
+        faces.push([t * 3, t * 3 + 1, t * 3 + 2]);
+    }
+    check(Mesh { vertices, faces })
+}
+
+fn parse_stl_ascii(t: &str) -> Result<Mesh> {
+    let mut vertices = Vec::new();
+    for line in t.lines() {
+        let mut it = line.split_whitespace();
+        if it.next() == Some("vertex") {
+            let c: Vec<f32> = it.take(3).filter_map(|s| s.parse().ok()).collect();
+            if c.len() == 3 {
+                vertices.push([c[0], c[1], c[2]]);
+            }
+        }
+    }
+    let faces = (0..vertices.len() / 3).map(|f| [f * 3, f * 3 + 1, f * 3 + 2]).collect();
+    check(Mesh { vertices, faces })
+}
+
+/// glTF 2.0 binary: the triangles of every mesh primitive (positions and indices from the BIN chunk;
+/// node transforms are not applied, which voxelization does not need for a single object).
+fn parse_glb(bytes: &[u8]) -> Result<Mesh> {
+    let bad = |why: &str| Error::request(format!("bad GLB file: {why}"));
+    let u32_at = |at: usize| -> Result<usize> {
+        bytes
+            .get(at..at + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+            .ok_or_else(|| bad("truncated"))
+    };
+    if u32_at(4)? != 2 {
+        return Err(bad("only glTF 2.0 is supported"));
+    }
+    let (mut json, mut bin): (Option<&[u8]>, &[u8]) = (None, &[]);
+    let mut at = 12;
+    while at + 8 <= bytes.len() {
+        let (len, kind) = (u32_at(at)?, u32_at(at + 4)?);
+        let chunk = bytes.get(at + 8..at + 8 + len).ok_or_else(|| bad("truncated chunk"))?;
+        match kind {
+            0x4E4F_534A => json = Some(chunk), // "JSON"
+            0x004E_4942 => bin = chunk,        // "BIN\0"
+            _ => {}
+        }
+        at += 8 + len;
+    }
+    let doc: serde_json::Value = serde_json::from_slice(json.ok_or_else(|| bad("no JSON chunk"))?)?;
+    let accessor = |index: u64| -> Result<(Vec<f64>, usize)> {
+        let a = &doc["accessors"][index as usize];
+        let view = &doc["bufferViews"]
+            [a["bufferView"].as_u64().ok_or_else(|| bad("sparse accessors are not supported"))? as usize];
+        if view["buffer"].as_u64().unwrap_or(0) != 0 {
+            return Err(bad("external buffers are not supported"));
+        }
+        let comps = match a["type"].as_str() {
+            Some("SCALAR") => 1,
+            Some("VEC3") => 3,
+            _ => return Err(bad("unsupported accessor type")),
+        };
+        let (size, kind) = match a["componentType"].as_u64() {
+            Some(5126) => (4, 'f'),
+            Some(5125) => (4, 'u'),
+            Some(5123) => (2, 'u'),
+            Some(5121) => (1, 'u'),
+            _ => return Err(bad("unsupported component type")),
+        };
+        let count = a["count"].as_u64().unwrap_or(0) as usize;
+        let start = view["byteOffset"].as_u64().unwrap_or(0) as usize + a["byteOffset"].as_u64().unwrap_or(0) as usize;
+        let stride = view["byteStride"].as_u64().map_or(size * comps, |s| s as usize);
+        let mut out = Vec::with_capacity(count * comps);
+        for i in 0..count {
+            for c in 0..comps {
+                let p = start + i * stride + c * size;
+                let b = bin.get(p..p + size).ok_or_else(|| bad("accessor outside the buffer"))?;
+                out.push(match (kind, size) {
+                    ('f', _) => f64::from(f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+                    (_, 4) => f64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+                    (_, 2) => f64::from(u16::from_le_bytes([b[0], b[1]])),
+                    _ => f64::from(b[0]),
+                });
+            }
+        }
+        Ok((out, count))
+    };
+    let (mut vertices, mut faces) = (Vec::new(), Vec::new());
+    for mesh in doc["meshes"].as_array().into_iter().flatten() {
+        for prim in mesh["primitives"].as_array().into_iter().flatten() {
+            if prim["mode"].as_u64().unwrap_or(4) != 4 {
+                continue; // points / lines
+            }
+            let Some(pos) = prim["attributes"]["POSITION"].as_u64() else { continue };
+            let (p, n) = accessor(pos)?;
+            let base = vertices.len();
+            vertices.extend(p.chunks_exact(3).map(|c| [c[0] as f32, c[1] as f32, c[2] as f32]));
+            let idx: Vec<usize> = match prim["indices"].as_u64() {
+                Some(i) => accessor(i)?.0.into_iter().map(|v| v as usize).collect(),
+                None => (0..n).collect(),
+            };
+            faces.extend(idx.chunks_exact(3).map(|t| [base + t[0], base + t[1], base + t[2]]));
+        }
+    }
+    check(Mesh { vertices, faces })
 }
 
 fn parse_json(t: &str) -> Result<Mesh> {

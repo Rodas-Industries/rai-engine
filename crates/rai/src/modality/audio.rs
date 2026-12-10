@@ -1,10 +1,92 @@
-//! Audio: WAV I/O, resampling, log-mel spectrogram (encoders) and raw frames
-//! (codecs).
+//! Audio: decoding (WAV, MP3, FLAC, Ogg Vorbis, AAC / M4A, and MIDI rendered by the built-in synth),
+//! WAV output, resampling, log-mel spectrogram (encoders) and raw frames (codecs).
 
 use crate::tensor::Mat;
 use crate::{Error, Result};
 use std::f32::consts::PI;
 use std::io::Cursor;
+
+/// Longest audio decoded from compressed formats, in seconds.
+pub const MAX_DECODED_SECONDS: usize = 30 * 60;
+/// Sample rate of MIDI rendered to audio.
+pub const MIDI_SAMPLE_RATE: u32 = 22_050;
+
+/// Any supported audio file to mono f32 samples in [-1, 1]: WAV, MP3, FLAC, Ogg Vorbis, AAC / M4A,
+/// or a MIDI file (rendered by `midi::render`). Returns (samples, rate).
+pub fn decode_audio(bytes: &[u8]) -> Result<(Vec<f32>, u32)> {
+    if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE".as_slice()) {
+        if let Ok(decoded) = decode_wav(bytes) {
+            return Ok(decoded);
+        }
+    }
+    if super::midi::is_midi(bytes) {
+        let notes = super::midi::parse(bytes)?;
+        return Ok((super::midi::render(&notes, MIDI_SAMPLE_RATE), MIDI_SAMPLE_RATE));
+    }
+    decode_compressed(bytes)
+}
+
+fn decode_compressed(bytes: &[u8]) -> Result<(Vec<f32>, u32)> {
+    use symphonia::core::audio::SampleBuffer;
+    use symphonia::core::codecs::{CODEC_TYPE_NULL, DecoderOptions};
+    use symphonia::core::errors::Error as SymError;
+    use symphonia::core::formats::FormatOptions;
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+    use symphonia::core::probe::Hint;
+
+    let unsupported = |e: SymError| {
+        Error::request(format!("cannot decode audio ({e}): send WAV, MP3, FLAC, Ogg Vorbis, AAC / M4A or MIDI"))
+    };
+    let source = MediaSourceStream::new(Box::new(Cursor::new(bytes.to_vec())), Default::default());
+    let probed = symphonia::default::get_probe()
+        .format(&Hint::new(), source, &FormatOptions::default(), &MetadataOptions::default())
+        .map_err(unsupported)?;
+    let mut format = probed.format;
+    let track = format
+        .tracks()
+        .iter()
+        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+        .ok_or_else(|| Error::request("the audio file has no audio track"))?;
+    let track_id = track.id;
+    let mut rate = track.codec_params.sample_rate.unwrap_or(0);
+    let mut decoder =
+        symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default()).map_err(unsupported)?;
+    let mut mono = Vec::new();
+    let mut buffer: Option<SampleBuffer<f32>> = None;
+    loop {
+        let packet = match format.next_packet() {
+            Ok(p) => p,
+            Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(SymError::ResetRequired) => break,
+            Err(e) => return Err(unsupported(e)),
+        };
+        if packet.track_id() != track_id {
+            continue;
+        }
+        let decoded = match decoder.decode(&packet) {
+            Ok(d) => d,
+            Err(SymError::DecodeError(_)) => continue, // a damaged frame: skip it
+            Err(e) => return Err(unsupported(e)),
+        };
+        let spec = *decoded.spec();
+        rate = spec.rate;
+        let channels = spec.channels.count().max(1);
+        let buf = match &mut buffer {
+            Some(b) if b.capacity() >= decoded.capacity() * channels => b,
+            _ => buffer.insert(SampleBuffer::new(decoded.capacity() as u64, spec)),
+        };
+        buf.copy_interleaved_ref(decoded);
+        mono.extend(buf.samples().chunks(channels).map(|c| c.iter().sum::<f32>() / channels as f32));
+        if rate > 0 && mono.len() > MAX_DECODED_SECONDS * rate as usize {
+            break;
+        }
+    }
+    if mono.is_empty() || rate == 0 {
+        return Err(Error::request("the audio file has no samples"));
+    }
+    Ok((mono, rate))
+}
 
 /// Decode a WAV file to mono f32 samples in [-1, 1]. Returns (samples, rate).
 pub fn decode_wav(bytes: &[u8]) -> Result<(Vec<f32>, u32)> {

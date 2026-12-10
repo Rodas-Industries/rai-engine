@@ -486,7 +486,7 @@ fn transcribe(
         req.get("audio").ok_or_else(|| Error::request("missing 'audio'"))?,
         ctx.limits.max_media_bytes,
     )?;
-    let (pcm, sr) = audio::decode_wav(&bytes)?;
+    let (pcm, sr) = audio::decode_audio(&bytes)?;
     let pcm = audio::resample(&pcm, sr, sample_rate);
     let duration = pcm.len() as f32 / sample_rate as f32;
     let window = ((max_seconds * sample_rate as f32) as usize).max(1);

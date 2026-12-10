@@ -245,7 +245,7 @@ fn default_lm() -> String {
 }
 
 const ENC: &str = r#"{"image": "vision", "video": "vision", "audio": "audio_encoder", "mesh": "mesh_encoder"}"#;
-const COD: &str = r#"{"image": "image_codec", "video": "image_codec", "audio": "audio_codec", "mesh": "mesh_codec"}"#;
+const COD: &str = r#"{"image": "image_codec", "video": "image_codec", "audio": "audio_codec", "mesh": "mesh_codec", "midi": "midi_codec"}"#;
 
 const USER: &str = "<|im_start|>user\n";
 const ASSIST: &str = "<|im_end|>\n<|im_start|>assistant\n";
@@ -293,6 +293,18 @@ pub fn builtin_specs() -> BTreeMap<String, Value> {
         json!({ "kind": "media", "description": "Music from a prompt", "output": "audio",
         "template": "<|music|>{prompt}<|audio_start|>", "length": "duration",
         "defaults": { "duration": 10.0, "temperature": 1.0, "top_k": 250 } }),
+    );
+    add(
+        "midi_generation",
+        json!({ "kind": "media", "description": "Music as a MIDI file from a prompt", "output": "midi",
+        "template": "<|music|>{prompt}<|midi_start|>", "length": "variable", "end_token": "<|midi_end|>",
+        "defaults": { "max_tokens": 4096, "temperature": 1.0, "top_k": 50 } }),
+    );
+    add(
+        "midi_edit",
+        json!({ "kind": "media", "description": "Edit or continue a MIDI file from an instruction", "output": "midi",
+        "template": "{midi_tokens}<|edit|>{instruction}<|midi_start|>", "length": "variable", "end_token": "<|midi_end|>",
+        "defaults": { "max_tokens": 4096, "temperature": 1.0, "top_k": 50 } }),
     );
     add(
         "audio_edit",
@@ -551,7 +563,7 @@ impl TaskSpec {
                 Some(m) => (m.to_string(), true),
                 None => (f.clone(), false),
             };
-            if !["image", "video", "audio", "mesh"].contains(&modality.as_str()) || self.inputs.contains_key(&f) {
+            if !super::prompt::MEDIA.contains(&modality.as_str()) || self.inputs.contains_key(&f) {
                 continue;
             }
             let table = if tokens { &self.codecs } else { &self.encoders };

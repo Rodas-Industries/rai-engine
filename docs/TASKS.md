@@ -29,16 +29,18 @@ cancel (`finish_reason: "cancelled"`).
 | `chat` | `messages: [{role, content}]`; content is a string or parts `text`, `image`/`image_url`, `video`, `audio`/`input_audio`, `mesh` | `text`, `finish_reason`, `usage`, `timing` |
 | `completion` | `prompt` | same |
 | `image_vision` · `video_vision` · `audio_understanding` · `mesh_vision` | `image` / `video` / `audio` / `mesh`, optional `prompt` | same |
-| `transcription` | `audio` (WAV), `language?`, `timestamp_granularity: "segment"\|"word"` | `text`, `segments[{id,start,end,text}]`, `words?` (approximate), `duration` |
+| `transcription` | `audio` (WAV, MP3, FLAC, Ogg, AAC / M4A, MIDI), `language?`, `timestamp_granularity: "segment"\|"word"` | `text`, `segments[{id,start,end,text}]`, `words?` (approximate), `duration` |
 | `tts` | `text`, `voice?`, `max_seconds` | `audio {b64 (WAV), sample_rate, duration}` |
 | `music_generation` | `prompt`, `duration` (s) | `audio` |
+| `midi_generation` | `prompt`, `max_tokens`, `render_audio?` | `midi {b64 (.mid), notes, duration, audio? (WAV)}`, `midis[]` |
+| `midi_edit` | `midi` (.mid), `instruction`, `max_tokens`, `render_audio?` | same |
 | `audio_edit` | `audio`, `instruction`, `max_seconds` | `audio` |
 | `image_generation` | `prompt`, `n` | `image {b64 (PNG), width, height}`, `images[]` |
 | `image_edit` | `image`, `instruction`, `n` | same |
 | `video_generation` | `prompt`, `frames`, `fps`, `return_frames` | `video {b64 (GIF), frames, fps, frames_png?}` |
-| `video_edit` | `video` (GIF/Y4M), `instruction`, `frames` | same |
+| `video_edit` | `video` (GIF / animated WebP / Y4M), `instruction`, `frames` | same |
 | `mesh_generation` | `prompt`, `threshold` | `mesh {obj, faces, grid, filled_voxels}` |
-| `mesh_edit` | `mesh` (OBJ/PLY/JSON), `instruction` | same |
+| `mesh_edit` | `mesh` (OBJ / PLY / STL / GLB / JSON), `instruction` | same |
 | `image_to_mesh` | `image`, `prompt?` | same |
 | `embeddings` | `input`: string or list, `dimensions?`, `normalize`, `pooling: mean\|last` | `data[{index, embedding}]` |
 | `rerank` | `query`, `documents[]`, `top_n?`, `return_documents?` | `results[{index, score, relevance_score}]`, `method` |
@@ -88,7 +90,7 @@ Each task is a spec (see `crates/rai/src/tasks/spec.rs`):
   "kind": "generate | media | embed | rerank | decision | tokenize | detokenize | logits | preprocess",
   "lm": "lm",                                     // LM component
   "encoders": { "image": "vision", "audio": "audio_encoder", "mesh": "mesh_encoder", "video": "vision" },
-  "codecs":   { "image": "image_codec", "audio": "audio_codec", "mesh": "mesh_codec", "video": "image_codec" },
+  "codecs":   { "image": "image_codec", "audio": "audio_codec", "mesh": "mesh_codec", "video": "image_codec", "midi": "midi_codec" },
   "template": "<|im_start|>user\n{image}\n{prompt}<|im_end|>\n<|im_start|>assistant\n",
   "output": "image | video | audio | mesh",       // media tasks
   "length": "fixed | duration | variable",        // media tasks

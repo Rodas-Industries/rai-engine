@@ -80,6 +80,8 @@ decompressed into memory on load. `rai inspect` decodes only the header.
                      "geometry": { "modality": "audio", "sample_rate": 16000, "frame": 320 } },
     "mesh_codec":  { "kind": "vq_codec", "codebook_size": 1024, "code_dim": 32,
                      "geometry": { "modality": "mesh", "grid": 32, "patch": 4 } },
+    "midi_codec":  { "kind": "vq_codec", "codebook_size": 517, "code_dim": 0,          // no tensors
+                     "geometry": { "modality": "midi", "step_ms": 10, "shift_steps": 100 } },
     "embed_head":  { "kind": "head", "in_dim": 768, "out_dim": 512, "bias": true },
     "rerank_head": { "kind": "head", "in_dim": 768, "out_dim": 1, "bias": true }
   },
@@ -129,12 +131,31 @@ Numerics: pre-norm blocks; RoPE "rotate half" (pairs `(j, j + hd/2)`,
 | Modality | Features |
 |---|---|
 | image | resize to `size×size` (triangle filter), values `x/127.5 − 1`, row-major patches, inside a patch `(py, px, channel)` |
-| video | frames as images (GIF / Y4M 4:2:0 / still image), `<|frame|>` between frames |
-| audio | mono, linear resample, log-mel (Hann window `n_fft`, FFT size next power of 2, HTK mel), `max(log10, max−8)`, `(x+4)/4`, `stack` frames concatenated |
-| mesh | OBJ / ASCII PLY / JSON points → centered unit cube → `grid³` occupancy (surfaces sampled), `patch³` blocks, x fastest |
+| video | frames as images (GIF / animated WebP / Y4M 4:2:0 / still image), `<|frame|>` between frames |
+| audio | WAV, MP3, FLAC, Ogg Vorbis, AAC / M4A, or MIDI (rendered by the built-in synthesizer at 22,050 Hz); mono, linear resample, log-mel (Hann window `n_fft`, FFT size next power of 2, HTK mel), `max(log10, max−8)`, `(x+4)/4`, `stack` frames concatenated |
+| mesh | OBJ / ASCII PLY / STL (binary or ASCII) / glTF binary (GLB, first buffer, node transforms ignored) / JSON points → centered unit cube → `grid³` occupancy (surfaces sampled), `patch³` blocks, x fastest |
+
+| midi (codec only) | Standard MIDI File → notes (all tracks, tempo changes applied; channel 10 = drums) → event tokens, see below |
 
 Use the `preprocess` task (or `rai_preprocess`) from training code so features
 are bit-identical.
+
+### MIDI tokens
+
+A `midi` codec has no weights: MIDI is already symbolic. Its token range holds
+`256 + shift_steps + 32 + 129` ids (517 with the defaults). Offsets in the range:
+
+| Offset | Event |
+|---|---|
+| `0..128` | note on (pitch) |
+| `128..256` | note off (pitch) |
+| `256..256+S` | wait `k + 1` steps of `step_ms` (longer waits repeat) |
+| `256+S..288+S` | velocity bin (32 bins), for the next note-ons |
+| `288+S..417+S` | instrument: General MIDI program 0-127, or 128 for drums |
+
+Events are in time order; at equal times note-offs come first. Instrument and
+velocity tokens are emitted only when they change. Generated tokens are written
+back as a format-0 `.mid` (120 BPM, 480 ticks per beat).
 
 ## Tokenizer JSON
 

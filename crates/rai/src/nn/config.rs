@@ -169,9 +169,34 @@ pub struct CodecConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "modality", rename_all = "lowercase")]
 pub enum CodecGeometry {
-    Image { size: usize, patch: usize, channels: usize },
-    Audio { sample_rate: u32, frame: usize },
-    Mesh { grid: usize, patch: usize },
+    Image {
+        size: usize,
+        patch: usize,
+        channels: usize,
+    },
+    Audio {
+        sample_rate: u32,
+        frame: usize,
+    },
+    Mesh {
+        grid: usize,
+        patch: usize,
+    },
+    /// Symbolic MIDI: no weights, one token per event (see `modality::midi`). The codebook size
+    /// must be `midi::vocab_size(shift_steps)`.
+    Midi {
+        #[serde(default = "default_midi_step_ms")]
+        step_ms: u32,
+        #[serde(default = "default_midi_shift_steps")]
+        shift_steps: u32,
+    },
+}
+
+fn default_midi_step_ms() -> u32 {
+    10
+}
+fn default_midi_shift_steps() -> u32 {
+    100
 }
 
 impl CodecGeometry {
@@ -180,6 +205,7 @@ impl CodecGeometry {
             CodecGeometry::Image { .. } => "image",
             CodecGeometry::Audio { .. } => "audio",
             CodecGeometry::Mesh { .. } => "mesh",
+            CodecGeometry::Midi { .. } => "midi",
         }
     }
     /// Values per token.
@@ -188,6 +214,7 @@ impl CodecGeometry {
             CodecGeometry::Image { patch, channels, .. } => patch * patch * channels,
             CodecGeometry::Audio { frame, .. } => *frame,
             CodecGeometry::Mesh { patch, .. } => patch * patch * patch,
+            CodecGeometry::Midi { .. } => 1,
         }
     }
     /// Tokens for one item (image / mesh), or per second for audio.
@@ -196,6 +223,8 @@ impl CodecGeometry {
             CodecGeometry::Image { size, patch, .. } => (size / patch) * (size / patch),
             CodecGeometry::Audio { sample_rate, frame } => (*sample_rate as usize).div_ceil(*frame),
             CodecGeometry::Mesh { grid, patch } => (grid / patch).pow(3),
+            // About 4 events per note and 4 notes per second of typical music.
+            CodecGeometry::Midi { .. } => 16,
         }
     }
 }

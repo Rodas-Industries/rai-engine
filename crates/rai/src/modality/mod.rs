@@ -5,6 +5,7 @@ pub mod audio;
 pub mod codec;
 pub mod image;
 pub mod mesh;
+pub mod midi;
 pub mod video;
 
 use crate::Result;
@@ -22,7 +23,7 @@ pub fn encoder_features(input: &EncoderInput, modality: &str, bytes: &[u8]) -> R
             Ok(frames.iter().map(|f| image::patches(f, *size, *patch, *channels)).collect())
         }
         (EncoderInput::Audio { sample_rate, n_mels, n_fft, hop, stack, max_seconds }, "audio") => {
-            let (samples, sr) = audio::decode_wav(bytes)?;
+            let (samples, sr) = audio::decode_audio(bytes)?;
             let pcm = audio::resample(&samples, sr, *sample_rate);
             let window = (*max_seconds * *sample_rate as f32) as usize;
             let mut out = Vec::new();
@@ -55,7 +56,7 @@ pub fn codec_patches(geom: &CodecGeometry, modality: &str, bytes: &[u8], max_fra
             Ok(frames.iter().map(|f| image::patches(f, *size, *patch, *channels)).collect())
         }
         (CodecGeometry::Audio { sample_rate, frame }, "audio") => {
-            let (samples, sr) = audio::decode_wav(bytes)?;
+            let (samples, sr) = audio::decode_audio(bytes)?;
             let pcm = audio::resample(&samples, sr, *sample_rate);
             Ok(vec![audio::frames(&pcm, *frame)])
         }
@@ -63,13 +64,17 @@ pub fn codec_patches(geom: &CodecGeometry, modality: &str, bytes: &[u8], max_fra
             let vox = mesh::voxelize(&mesh::parse(bytes)?, *grid);
             Ok(vec![mesh::voxel_patches(&vox, *grid, *patch)])
         }
+        (CodecGeometry::Midi { step_ms, shift_steps }, "midi") => {
+            let tokens = midi::encode(&midi::parse(bytes)?, *step_ms, *shift_steps);
+            Ok(vec![Mat { rows: tokens.len(), cols: 1, data: tokens.into_iter().map(|t| t as f32).collect() }])
+        }
         (g, m) => Err(crate::Error::request(format!("codec for '{}' cannot take '{m}' input", g.modality()))),
     }
 }
 
 /// Preprocess media without a loaded model (for training pipelines).
 ///
-/// Request: `{"modality": "image"|"video"|"audio"|"mesh", "data": <base64>,
+/// Request: `{"modality": "image"|"video"|"audio"|"mesh"|"midi", "data": <base64>,
 /// "encoder_input": <EncoderInput JSON>}` or `{..., "codec_geometry": <CodecGeometry JSON>}`.
 /// Returns `{"items": [{"rows", "cols", "f32_b64"}]}` (little-endian f32).
 pub fn preprocess_standalone(req: &serde_json::Value, max_bytes: usize) -> Result<serde_json::Value> {

@@ -146,7 +146,7 @@ impl Prompt {
     }
 }
 
-pub const MEDIA: [&str; 4] = ["image", "video", "audio", "mesh"];
+pub const MEDIA: [&str; 5] = ["image", "video", "audio", "mesh", "midi"];
 
 fn wrap_tokens(modality: &str) -> (String, String) {
     (format!("<|{modality}_start|>"), format!("<|{modality}_end|>"))

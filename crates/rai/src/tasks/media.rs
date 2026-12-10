@@ -45,6 +45,7 @@ pub fn generate_media(
             let n = (d * per_item as f32).ceil() as usize;
             (n, n)
         }
+        ("midi", _) => (ctx.param_usize("max_tokens").unwrap_or(4096).clamp(1, 1 << 20), 1),
         ("audio", MediaLength::Variable) => {
             let m = ctx.param_f32("max_seconds").unwrap_or(30.0).clamp(0.1, 600.0);
             ((m * per_item as f32).ceil() as usize, ctx.param_usize("min_tokens").unwrap_or(1))
@@ -59,7 +60,7 @@ pub fn generate_media(
     sampling.max_tokens = n_tokens;
     let mut allow = vec![(range.start, range.end())];
     let mut stop_ids = Vec::new();
-    if length == MediaLength::Variable {
+    if length == MediaLength::Variable || output == "midi" {
         if let Some(e) = end_id {
             allow.push((e, e + 1));
             stop_ids.push(e);
@@ -105,6 +106,7 @@ pub fn generate_media(
         "image" => "images",
         "video" => "videos",
         "audio" => "audios",
+        "midi" => "midis",
         _ => "meshes",
     };
     let mut out = json!({ key: items, "usage": { "prompt_tokens": p.len(), "generated_tokens": usage },
@@ -160,6 +162,19 @@ fn render_output(
             Ok(
                 json!({ "mime": "model/obj", "format": "obj", "obj": obj, "faces": faces, "grid": grid, "filled_voxels": filled }),
             )
+        }
+        ("midi", CodecGeometry::Midi { step_ms, shift_steps }) => {
+            let tokens: Vec<u32> = patches.data.iter().map(|&v| v as u32).collect();
+            let notes = crate::modality::midi::decode(&tokens, *step_ms, *shift_steps);
+            let duration = notes.iter().map(|n| n.end).fold(0.0, f64::max);
+            let mut out = json!({ "mime": "audio/midi", "format": "mid", "notes": notes.len(), "duration": duration,
+                "b64": b64_encode(&crate::modality::midi::write(&notes)?) });
+            if ctx.param_bool("render_audio").unwrap_or(false) {
+                let rate = audio::MIDI_SAMPLE_RATE;
+                let wav = audio::encode_wav(&crate::modality::midi::render(&notes, rate), rate)?;
+                out["audio"] = json!({ "mime": "audio/wav", "sample_rate": rate, "b64": b64_encode(&wav) });
+            }
+            Ok(out)
         }
         (o, g) => Err(Error::model(format!("output '{o}' does not match codec modality '{}'", g.modality()))),
     }

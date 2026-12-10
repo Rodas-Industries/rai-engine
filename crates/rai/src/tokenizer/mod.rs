@@ -41,6 +41,8 @@ pub const DEFAULT_SPECIALS: &[&str] = &[
     "<|decision|>",
     "<|tool_call|>",
     "<|tool_result|>",
+    "<|midi_start|>",
+    "<|midi_end|>",
 ];
 
 /// A reserved block of ids (e.g. a codec codebook or timestamp tokens).
